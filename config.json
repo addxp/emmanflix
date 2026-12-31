@@ -1,0 +1,14 @@
+{
+  "port": 3000,
+  "host": "0.0.0.0",
+  "addons": [
+    "https://v3-cinemeta.strem.io/manifest.json",
+    "https://torrentio.strem.fun/sort=seeders|language=portuguese/manifest.json"
+  ],
+  "ffmpegPath": "",
+  "torrentIdleMinutes": 30,
+  "streamBufferMB": 64,
+  "translate": true,
+  "translateTarget": "pt-BR",
+  "logLevel": "info"
+}

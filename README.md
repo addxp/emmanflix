@@ -1,0 +1,126 @@
+# EmmanFlix
+
+Streaming pessoal, sem anúncios e sem rastreadores: catálogo de filmes e séries (Cinemeta), fontes via Torrentio e reprodução no navegador com WebTorrent + ffmpeg embutido. Interface cinematográfica com identidade própria, fonte Manrope local e nenhuma dependência de CDN.
+
+## Como rodar
+
+Requisitos: Node.js 18+ (testado com Node 26) e as dependências já instaladas em `node_modules`.
+
+```powershell
+cd C:\Users\emmanuel\cinelivre
+npm.cmd start        # ou: node server.js
+```
+
+Se o PowerShell bloquear o `npm`, use `npm.cmd` ou `node server.js` diretamente.
+Depois abra **http://localhost:3000**.
+
+Normalmente **não é preciso rodar manualmente**: o supervisor (`tools\supervisor.mjs`) mantém o servidor e o túnel público ligados sozinhos e sobe no logon do Windows (veja “Sempre ligado” abaixo). Rode `node server.js` na mão só se o supervisor estiver parado.
+
+O servidor já sobe em `0.0.0.0:3000` (configurado em `config.json`), então celular e TV na mesma rede Wi-Fi acessam por `http://<IP do PC>:3000` — no seu caso, `http://192.168.1.108:3000`. Se outro aparelho não conectar, libere a porta 3000 no firewall do Windows para redes privadas (como administrador): `New-NetFirewallRule -DisplayName "EmmanFlix (Node.js)" -Direction Inbound -Protocol TCP -LocalPort 3000 -Action Allow -Profile Private`.
+
+## Aplicativo Android
+
+O EmmanFlix também tem app nativo para Android (WebView em tela cheia com o player próprio, fullscreen imersivo, botão Voltar integrado e tela de configuração do servidor):
+
+- **APK pronto:** `Desktop\EmmanFlix.apk` (cópias em `android\EmmanFlix.apk` e `EmmanFlix.apk`)
+- **Compartilhar com amigos:** mande o APK; ele já vem apontando para a URL pública atual do túnel, então funciona fora da sua rede Wi-Fi. Amigos sem Android podem usar a mesma URL no navegador.
+- **Atualizar a URL no APK** (se o túnel reiniciar e o endereço mudar): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\atualizar-url.ps1`
+- **Recompilar:** `cd android; powershell -NoProfile -ExecutionPolicy Bypass -File build-apk.ps1 -ServerUrl https://...` (usa o JDK 17 e o Android SDK portáteis em `android\.toolchain`, sem Gradle/Android Studio).
+- Detalhes, estrutura e solução de problemas: [`android/README.md`](android/README.md).
+
+## Sempre ligado: supervisor, autostart e túnel público
+
+`tools\supervisor.mjs` mantém duas coisas rodando e reinicia qualquer uma que caia (com backoff):
+
+- **Servidor EmmanFlix** (`node server.js`), logs em `data\supervisor-server.log`
+- **Túnel público** (`tools\cloudflared.exe tunnel --url http://127.0.0.1:3000`), que dá uma URL `https://<aleatória>.trycloudflare.com` gravada em `data\public-url.txt` e registrada em `data\supervisor.log`
+
+Ver o estado atual (URL pública, processos, saúde local e pública):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\status.ps1
+```
+
+- **Início automático no logon (sem administrador):** `tools\instalar-autostart.ps1` cria o atalho `EmmanFlixSupervisor.vbs` na pasta Inicializar do usuário. Já instalado e testado.
+- **Início no boot, antes do login (requer administrador):** rode `tools\instalar-autostart-admin.ps1` em um PowerShell como administrador; ele cria a tarefa agendada `EmmanFlix` (SYSTEM, ONSTART), libera a porta 3000 no firewall privado e inicia a tarefa.
+- **Sono/hibernação:** os timeouts de suspensão, hibernação e desligamento do disco foram zerados no plano de energia (a tela ainda pode desligar em 15 min). O PC precisa ficar ligado e com internet para o túnel funcionar.
+- **Alternativa sem cartão de crédito (nuvem):** o projeto inclui `Dockerfile` e `render.yaml` para rodar no Render Free (sem cartão, com limites de 5 GB/mês, sono após 15 min e 512 MB). Passo a passo em [`DEPLOY-RENDER.md`](DEPLOY-RENDER.md).
+- **Segurança:** o túnel expõe o EmmanFlix publicamente para quem tiver a URL (aleatória, sem senha). Compartilhe só com amigos; um login/domínio próprio pode ser adicionado depois.
+
+## O que mudou na versão 1.2 (EmmanFlix)
+
+- **Nova identidade visual:** marca EmmanFlix em tipografia condensada (“Emman” branco + “Flix” vermelho), fundo `#0A0A0D`, superfícies grafite, acento vermelho, títulos em Barlow Condensed e textos em Manrope — ambas servidas localmente (`public/fonts/`), favicon próprio e visual minimalista inspirado em serviços de streaming premium.
+- **Home cinematográfica:** navbar fixa que fica sólida ao rolar, hero com backdrop em tela larga, chip do tipo (Filme), ano, nota, duração e gêneros acima do título, sinopse traduzida e botões “Assistir agora” (branco), “Mais informações” e “Minha lista”. Fileiras com barra vermelha de seção, link “Ver tudo”, indicadores de página clicáveis (dots) e pôsteres limpos com título abaixo; hover revela nota, botão de play e favorito. Fileiras: **Em alta**, **Lançamentos**, **Filmes populares**, **Séries populares**, **Mais bem avaliados**, **Recomendados** (gerados a partir do gênero do título mais recente em Minha Lista/Continuar assistindo) e **Continuar assistindo**.
+- **Catálogos de Filmes e Séries:** grid responsivo com ordenação (Populares, Lançamentos, Mais bem avaliados), filtro por gênero — ou por ano quando ordenado por lançamentos —, paginação “Carregar mais”, skeleton de carregamento, estados vazios com ações e parâmetros refletidos no endereço (`#/movies?sort=release&genre=2025`).
+- **Página de detalhes:** backdrop amplo, pôster, sinopse traduzida, ano, nota IMDb, gêneros clicáveis (levam ao catálogo filtrado), duração, **classificação indicativa**, elenco, direção, roteiro, país, prêmios, trailer, Minha Lista, conteúdos semelhantes e, para séries, temporadas/episódios com progresso.
+- **Classificação indicativa sem invenção:** novo endpoint `GET /api/certification?imdb=tt...` consulta o Wikidata (propriedade P3216, ClassInd) com cache em memória e em `data/certifications.json` (30 dias para respostas positivas, 6 horas para falhas). Quando não há dado, a interface mostra “Não informada”.
+- **Minha Lista:** grid de salvos, seção “Continuar assistindo”, remoção direta, estado vazio personalizado e persistência local no navegador.
+- **Player redesenhado (mesmo motor WebTorrent + ffmpeg):** controles próprios com play/pause, barra de progresso arrastável com buffer, tempo, volume com slider persistido (`cl.volume.v1`), mudo, tela cheia, episódio anterior/próximo, auto-ocultação dos controles após 3 s, overlay de status e atalhos de teclado: `Espaço`/`K` (play/pause), `←`/`→` (±10 s), `↑`/`↓` (volume), `M` (mudo), `F` (tela cheia), `Esc` (fechar).
+- **Animações e responsividade:** transições de rota, microanimações, skeletons com shimmer, modais premium, toasts, scrollbars personalizadas, navegação inferior fixa no celular e suporte a `prefers-reduced-motion`.
+- **Seletor de fontes redesenhado:** mesma lógica de score e filtros, agora com pôster do título, chips de filtro (Todas, Dublado/PT, MP4, 1080p), selos e acessibilidade por teclado.
+
+## O que veio da versão 1.1
+
+- **Reprodução estável do início ao fim:** o vídeo não é baixado para o disco. O servidor mantém apenas uma janela deslizante de até 64 MB em memória (RAM), na ordem em que o player precisa, e descarta o que já foi assistido. Isso acaba com o erro de disco cheio (`ENOSPC`) e com o player travando em “Preparando reprodução…”.
+- **Arquivos MKV, AVI, TS, MOV etc.** são remuxados/transcodificados ao vivo pelo ffmpeg embutido (`ffmpeg-static`), direto do buffer em memória.
+- **Áudio em português primeiro:** o Torrentio é configurado com `sort=seeders|language=portuguese` (fontes com português no topo, ordenadas por seeds).
+- **Sinopses e descrições de episódios traduzidas automaticamente** para pt-BR (Google Tradutor público, com cache em `data/translations.json`; o texto original aparece na hora e é trocado pela tradução em seguida). Para desligar, coloque `"translate": false` no `config.json`.
+- **Legendas externas do torrent** (`.srt`/`.vtt`) são convertidas para WebVTT; a legenda em português é ligada automaticamente quando a fonte não é dublada. Outras legendas ficam disponíveis no menu do player.
+- **Player mais informativo:** continua consultando o servidor depois de começar (mostra peers, velocidade e buffer), avisa quando os peers param de enviar dados e oferece “Escolher outra fonte”, “Tentar novamente” ou “Forçar transcodificação”.
+
+## Dicas para não pegar fonte em inglês ou lenta
+
+1. No seletor de fontes, use o filtro **Dublado / Português** (ou digite `dublado` na busca).
+2. Prefira fontes com o selo **MP4** (tocam direto, sem conversão) e com mais **seeds** (número após 👤).
+3. Fontes 4K/HEVC/Remux costumam ser pesadas e podem exigir transcodificação (mais lenta); para começar rápido, escolha 720p/1080p H.264.
+4. Se a fonte escolhida não for dublada, ligue a legenda em português no menu do player.
+
+## Configuração (`config.json`)
+
+| Chave | Padrão | Descrição |
+| --- | --- | --- |
+| `port` | `3000` | Porta HTTP |
+| `host` | `127.0.0.1` | `0.0.0.0` para liberar na rede local |
+| `addons` | Cinemeta + Torrentio (`sort=seeders\|language=portuguese`) | URLs de `manifest.json` no protocolo Stremio |
+| `ffmpegPath` | `""` | Caminho de um ffmpeg próprio (vazio = embutido do `ffmpeg-static` ou do sistema) |
+| `torrentIdleMinutes` | `30` | Remove torrents sem uso após N minutos |
+| `streamBufferMB` | `64` | Buffer em RAM por vídeo em reprodução |
+| `translate` | `true` | Traduz sinopses/descrições para pt-BR |
+| `translateTarget` | `pt-BR` | Idioma de destino da tradução |
+
+Se o `config.json` tiver o Torrentio antigo (`https://torrentio.strem.fun/manifest.json`), o servidor migra automaticamente para a URL com idioma e ordenação por seeds. Para voltar aos padrões, apague o arquivo e reinicie.
+
+## Rotas da API
+
+- `GET /api/health` — status e versão do servidor.
+- `GET /api/manifests` — addons configurados.
+- `GET /api/catalog?type=movie|series&catalog=top|year|imdbRating&genre=...&skip=0` — catálogo Cinemeta.
+- `GET /api/meta?type=movie|series&id=tt...` — detalhes completos (elenco, direção, episódios, trailers).
+- `GET /api/search?q=...` — busca em filmes e séries.
+- `GET /api/stream?type=...&id=...&season=...&episode=...` — fontes Torrentio pontuadas.
+- `GET /api/certification?imdb=tt...` — classificação indicativa via Wikidata.
+- `GET /api/translate?text=...&to=pt-BR` — tradução com cache.
+- `GET /stream/:idx`, `GET /subs/:idx.vtt` — vídeo e legendas do torrent ativo.
+
+## Estrutura
+
+- `server.js` — servidor HTTP, API, addons Stremio, WebTorrent, ffmpeg, classificação indicativa e limpeza de torrents ociosos.
+- `stream-engine.js` — janela deslizante de peças em memória (sem gravação em disco).
+- `translate.js` — tradução com cache em disco.
+- `public/` — interface EmmanFlix (HTML/CSS/JS sem framework, fonte e ícone locais).
+  - `public/js/app.js` — rotas, Home, catálogos, busca e Minha Lista.
+  - `public/js/detail.js` — página de detalhes, temporadas/episódios e semelhantes.
+  - `public/js/picker.js` — seletor de fontes.
+  - `public/js/player.js` — player e controles próprios.
+  - `public/js/api.js` — cliente da API, armazenamento local e ícones.
+- `data/` — caches (`translations.json`, `certifications.json`) e logs (`server.out.log`/`server.err.log` quando iniciado em segundo plano).
+
+## Solução de problemas
+
+- **“Não foi possível abrir esta fonte” / peers pararam de enviar dados:** a fonte pode estar sem seeds. Escolha outra (de preferência MP4 e com mais seeds) ou tente novamente.
+- **Vídeo só com áudio ou tela preta em MKV:** codec incompatível (HEVC, AV1, Dolby Vision). Use “Forçar transcodificação” ou escolha uma fonte MP4/H.264.
+- **Classificação indicativa “Não informada”:** o título não tem o dado no Wikidata ou a consulta falhou naquele momento; o valor fica em cache e é tentado de novo depois.
+- **ffmpeg indisponível:** rode `npm.cmd install` novamente para baixar o `ffmpeg-static` ou instale o ffmpeg no sistema.
+- **Porta ocupada (`EADDRINUSE`):** já existe um EmmanFlix rodando. Feche o outro processo (`Get-NetTCPConnection -LocalPort 3000`) ou mude a `port` no `config.json`.
+
+Uso pessoal. O EmmanFlix não hospeda conteúdo: apenas consulta addons públicos do ecossistema Stremio e conecta o seu navegador à rede P2P.

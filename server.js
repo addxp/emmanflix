@@ -1,0 +1,1065 @@
+// EmmanFlix — servidor de streaming pessoal (sem anúncios, sem rastreadores).
+// Catálogo via addons compatíveis com o protocolo Stremio (Cinemeta por padrão),
+// fontes via addons de stream (Torrentio por padrão) e reprodução P2P com WebTorrent.
+//
+// O streaming usa uma janela deslizante de peças em memória (stream-engine.js):
+// nada de baixar o torrent inteiro para o disco. MKV/AVI/TS etc. são remuxados
+// ou transcodificados ao vivo pelo ffmpeg embutido (ffmpeg-static).
+// Sinopses em inglês são traduzidas para pt-BR automaticamente (translate.js).
+
+import http from 'node:http'
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
+import WebTorrent from 'webtorrent'
+import ffmpegStatic from 'ffmpeg-static'
+import { StreamStore, createPieceStream, scheduleEvict } from './stream-engine.js'
+import { createTranslator } from './translate.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const PUBLIC_DIR = path.join(__dirname, 'public')
+const DATA_DIR = path.join(__dirname, 'data')
+const CONFIG_FILE = path.join(__dirname, 'config.json')
+const VERSION = '1.2.0'
+
+const DEFAULT_CONFIG = {
+  port: 3000,
+  host: '127.0.0.1',
+  // URLs completas de manifest.json de addons no protocolo Stremio.
+  // O Torrentio aceita filtros no caminho: aqui pedimos fontes com áudio em
+  // português primeiro e ordenadas por número de seeds (mais rápidas de baixar).
+  addons: [
+    'https://v3-cinemeta.strem.io/manifest.json',
+    'https://torrentio.strem.fun/sort=seeders|language=portuguese/manifest.json'
+  ],
+  // Caminho de um ffmpeg próprio (opcional). Se vazio, usa o embutido (ffmpeg-static) ou o do sistema.
+  ffmpegPath: '',
+  // Torrents sem uso são removidos após N minutos (o buffer em memória é liberado junto).
+  torrentIdleMinutes: 30,
+  // Quantidade de MB baixados adiantados em relação ao ponto de reprodução (buffer em RAM).
+  streamBufferMB: 64,
+  // Traduzir automaticamente sinopses/títulos de episódios para pt-BR.
+  translate: true,
+  translateTarget: 'pt-BR'
+}
+
+// ---------------------------------------------------------------------------
+// Configuração
+// ---------------------------------------------------------------------------
+
+async function loadConfig () {
+  let parsed = null
+  try {
+    parsed = JSON.parse(await fsp.readFile(CONFIG_FILE, 'utf8'))
+  } catch { parsed = null }
+
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    let addons = Array.isArray(parsed.addons) && parsed.addons.length ? parsed.addons.slice() : DEFAULT_CONFIG.addons.slice()
+    let migrated = false
+    // Atualiza automaticamente o Torrentio "puro" (gerado por versões antigas)
+    // para a versão que prioriza áudio em português e ordena por seeds.
+    const legacyTorrentio = new Set([
+      'https://torrentio.strem.fun/manifest.json',
+      'https://torrentio.strem.fun/'
+    ])
+    addons = addons.map((url) => {
+      if (legacyTorrentio.has(String(url).trim())) {
+        migrated = true
+        return DEFAULT_CONFIG.addons[1]
+      }
+      return url
+    })
+    const merged = {
+      ...DEFAULT_CONFIG,
+      ...parsed,
+      addons
+    }
+    const missing = Object.keys(DEFAULT_CONFIG).filter((k) => !(k in parsed))
+    if (missing.length || migrated) {
+      // acrescenta opções novas ao arquivo do usuário sem sobrescrever as existentes
+      fsp.writeFile(CONFIG_FILE, JSON.stringify(merged, null, 2) + '\n', 'utf8').catch(() => {})
+    }
+    return merged
+  }
+
+  try {
+    await fsp.writeFile(CONFIG_FILE, JSON.stringify(DEFAULT_CONFIG, null, 2) + '\n', 'utf8')
+  } catch { /* sem permissão de escrita: segue com padrões */ }
+  return { ...DEFAULT_CONFIG }
+}
+
+const config = await loadConfig()
+const PORT = Number(process.env.PORT || config.port || 3000)
+const HOST = process.env.HOST || config.host || '127.0.0.1'
+const IDLE_MS = Math.max(1, Number(config.torrentIdleMinutes) || 30) * 60 * 1000
+const AHEAD_BYTES = Math.max(8, Number(process.env.STREAM_BUFFER_MB || config.streamBufferMB) || 64) * 1024 * 1024
+
+await fsp.mkdir(DATA_DIR, { recursive: true })
+
+const translator = createTranslator({
+  cacheFile: path.join(DATA_DIR, 'translations.json'),
+  target: config.translateTarget || 'pt-BR',
+  enabled: config.translate !== false
+})
+
+// ---------------------------------------------------------------------------
+// Classificação indicativa (ClassInd) via Wikidata, com cache em memória/disco
+// ---------------------------------------------------------------------------
+
+const CERT_FILE = path.join(DATA_DIR, 'certifications.json')
+const CERT_TTL = 30 * 24 * 60 * 60 * 1000
+let certCache = {}
+try {
+  const parsed = JSON.parse(await fsp.readFile(CERT_FILE, 'utf8'))
+  if (parsed && typeof parsed === 'object') certCache = parsed
+} catch { certCache = {} }
+let certSaveTimer = null
+function saveCertCache () {
+  clearTimeout(certSaveTimer)
+  certSaveTimer = setTimeout(() => {
+    fsp.writeFile(CERT_FILE, JSON.stringify(certCache, null, 2)).catch(() => {})
+  }, 600)
+}
+async function fetchCertification (imdbId) {
+  const cached = certCache[imdbId]
+  if (cached && Date.now() - (cached.at || 0) < CERT_TTL) return cached
+  const sparql = `SELECT ?valLabel WHERE { ?item wdt:P345 "${imdbId}" ; wdt:P3216 ?val . SERVICE wikibase:label { bd:serviceParam wikibase:language "pt,en". } } LIMIT 1`
+  const target = 'https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(sparql)
+  try {
+    const res = await fetch(target, {
+      signal: AbortSignal.timeout(7000),
+      headers: { Accept: 'application/sparql-results+json', 'User-Agent': `EmmanFlix/${VERSION} (streaming pessoal)` }
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const data = await res.json()
+    const binding = data?.results?.bindings?.[0]
+    const raw = binding?.valLabel?.value ?? ''
+    const rating = raw && !/^https?:\/\//i.test(raw) ? String(raw).trim().slice(0, 12) : null
+    const entry = { rating, at: Date.now() }
+    certCache[imdbId] = entry
+    saveCertCache()
+    return entry
+  } catch (err) {
+    // Falha de rede: guarda por 6 h para não repetir a consulta a cada abertura.
+    const entry = { rating: null, at: Date.now() - CERT_TTL + 6 * 60 * 60 * 1000, error: err.message }
+    certCache[imdbId] = entry
+    return entry
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Utilidades HTTP / rede
+// ---------------------------------------------------------------------------
+
+function json (res, status, data) {
+  if (res.headersSent) { try { res.end() } catch {} return }
+  const body = JSON.stringify(data)
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body)
+  })
+  res.end(body)
+}
+
+function fail (res, status, error, message) {
+  json(res, status, { error, message: message || error })
+}
+
+function readJson (req, limit = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', (c) => {
+      size += c.length
+      if (size > limit) { reject(new Error('payload muito grande')); req.destroy(); return }
+      chunks.push(c)
+    })
+    req.on('end', () => {
+      if (!chunks.length) { resolve({}); return }
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))) } catch { reject(new Error('JSON inválido')) }
+    })
+    req.on('error', reject)
+  })
+}
+
+async function fetchJson (url, timeout = 15000) {
+  const res = await fetch(url, {
+    signal: AbortSignal.timeout(timeout),
+    headers: { Accept: 'application/json', 'User-Agent': `EmmanFlix/${VERSION}` }
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return await res.json()
+}
+
+// Cache simples em memória para respostas de addons.
+const cache = new Map()
+const CACHE_MAX = 400
+function cacheGet (key) {
+  const item = cache.get(key)
+  if (!item) return undefined
+  if (Date.now() > item.exp) { cache.delete(key); return undefined }
+  return item.value
+}
+function cacheSet (key, value, ttlMs) {
+  if (cache.size >= CACHE_MAX) {
+    const oldest = cache.keys().next().value
+    cache.delete(oldest)
+  }
+  cache.set(key, { value, exp: Date.now() + ttlMs })
+}
+
+// ---------------------------------------------------------------------------
+// Addons (protocolo Stremio)
+// ---------------------------------------------------------------------------
+
+let addons = []
+
+async function loadAddons () {
+  const list = []
+  for (const rawUrl of config.addons) {
+    try {
+      const trimmed = String(rawUrl).trim().replace(/\/+$/, '')
+      const manifestUrl = trimmed.endsWith('/manifest.json') ? trimmed : `${trimmed}/manifest.json`
+      const base = manifestUrl.replace(/\/manifest\.json$/, '')
+      const manifest = await fetchJson(manifestUrl, 20000)
+      if (!manifest || !manifest.id) throw new Error('manifesto inválido')
+      list.push({ base, manifest })
+      console.log(`[addons] carregado: ${manifest.name || base}`)
+    } catch (err) {
+      console.warn(`[addons] falha ao carregar ${rawUrl}: ${err.message}`)
+    }
+  }
+  addons = list
+}
+
+function supportsResource (manifest, name, type) {
+  const resources = manifest.resources || []
+  return resources.some((r) => {
+    if (typeof r === 'string') return r === name
+    if (!r || r.name !== name) return false
+    if (type && Array.isArray(r.types) && r.types.length && !r.types.includes(type)) return false
+    return true
+  })
+}
+
+function findCatalogWithExtra (manifest, type, extraName) {
+  const catalogs = manifest.catalogs || []
+  return catalogs.find((c) => {
+    if (c.type !== type) return false
+    const supported = c.extraSupported || (c.extra || []).map((e) => e.name)
+    return Array.isArray(supported) && supported.includes(extraName)
+  })
+}
+
+function validType (t) { return t === 'movie' || t === 'series' }
+function validId (id) { return typeof id === 'string' && /^[A-Za-z0-9:_-]{1,120}$/.test(id) }
+
+// ---------------------------------------------------------------------------
+// WebTorrent + ffmpeg
+// ---------------------------------------------------------------------------
+
+const client = new WebTorrent()
+const torrents = new Map() // infoHash -> entry
+
+const DEFAULT_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'udp://open.demonii.com:1337/announce',
+  'udp://tracker.qu.ax:6969/announce',
+  'udp://tracker.theoks.net:6969/announce',
+  'udp://tracker.tiny-vps.com:6969/announce',
+  'udp://explodie.org:6969/announce',
+  'udp://tracker.dler.org:6969/announce',
+  'http://tracker.openbittorrent.com:80/announce',
+  'http://tracker.opentrackr.org:1337/announce'
+]
+
+const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mkv', 'avi', 'mov', 'ts', 'm2ts', 'wmv', 'flv', 'mpg', 'mpeg', 'ogv', '3gp']
+const DIRECT_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv'])
+const SUB_EXTS = new Set(['srt', 'vtt'])
+
+const MIME = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  ogv: 'video/ogg',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  ts: 'video/mp2t',
+  m2ts: 'video/mp2t',
+  wmv: 'video/x-ms-wmv',
+  flv: 'video/x-flv',
+  mpg: 'video/mpeg',
+  mpeg: 'video/mpeg',
+  '3gp': 'video/3gpp'
+}
+
+function extOf (name) {
+  return path.extname(String(name || '')).slice(1).toLowerCase()
+}
+
+let ffmpeg = { available: false, path: null, version: null, source: null }
+
+function probeFfmpeg (bin) {
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (value) => { if (!done) { done = true; resolve(value) } }
+    let child
+    try {
+      child = spawn(bin, ['-version'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+    } catch { finish({ ok: false, version: null }); return }
+    let out = ''
+    child.stdout.on('data', (d) => { if (out.length < 400) out += d.toString() })
+    child.on('error', () => finish({ ok: false, version: null }))
+    child.on('close', (code) => finish({ ok: code === 0, version: out.split(/\r?\n/)[0]?.trim() || null }))
+    setTimeout(() => { try { child.kill() } catch {} finish({ ok: false, version: null }) }, 8000).unref?.()
+  })
+}
+
+async function detectFfmpeg () {
+  const candidates = []
+  if (config.ffmpegPath) candidates.push({ path: config.ffmpegPath, source: 'config' })
+  if (ffmpegStatic) candidates.push({ path: ffmpegStatic, source: 'bundled' })
+  candidates.push({ path: 'ffmpeg', source: 'system' })
+  for (const candidate of candidates) {
+    if (candidate.source !== 'system' && !fs.existsSync(candidate.path)) continue
+    const result = await probeFfmpeg(candidate.path)
+    if (result.ok) {
+      ffmpeg = { available: true, path: candidate.path, version: result.version, source: candidate.source }
+      return
+    }
+  }
+  ffmpeg = { available: false, path: null, version: null, source: null }
+}
+
+function pickMainFile (files) {
+  let best = -1
+  let bestSize = -1
+  for (let i = 0; i < files.length; i++) {
+    const ext = extOf(files[i].name)
+    if (VIDEO_EXTS.includes(ext) && files[i].length > bestSize) { best = i; bestSize = files[i].length }
+  }
+  if (best === -1) {
+    for (let i = 0; i < files.length; i++) {
+      if (files[i].length > bestSize) { best = i; bestSize = files[i].length }
+    }
+  }
+  return best
+}
+
+function statusPayload (entry) {
+  const torrent = entry.torrent
+  const base = {
+    infoHash: entry.infoHash,
+    ready: false,
+    error: entry.error || null,
+    streamError: entry.streamError || null,
+    ffmpeg: { available: ffmpeg.available }
+  }
+  if (!torrent) return base
+  const ready = Boolean(torrent.ready) && Array.isArray(torrent.files) && torrent.files.length > 0
+  if (!ready) {
+    return {
+      ...base,
+      name: torrent.name || entry.name || null,
+      numPeers: torrent.numPeers || 0,
+      downloaded: torrent.downloaded || 0,
+      downloadSpeed: torrent.downloadSpeed || 0,
+      progress: 0
+    }
+  }
+  const files = torrent.files.map((f, index) => ({
+    index,
+    name: f.name,
+    length: f.length,
+    ext: extOf(f.name)
+  }))
+  let selected = entry.selectedFileIdx
+  if (!Number.isInteger(selected) || selected < 0 || selected >= files.length) {
+    selected = pickMainFile(torrent.files)
+    entry.selectedFileIdx = selected
+  }
+  return {
+    ...base,
+    ready: true,
+    error: entry.error || null,
+    streamError: entry.streamError || null,
+    name: torrent.name,
+    infoHash: torrent.infoHash,
+    length: torrent.length,
+    downloaded: torrent.downloaded,
+    uploaded: torrent.uploaded,
+    downloadSpeed: torrent.downloadSpeed,
+    uploadSpeed: torrent.uploadSpeed,
+    numPeers: torrent.numPeers,
+    selectedFileIdx: selected,
+    selectedFile: files[selected] || null,
+    streams: entry.streams.size,
+    bufferedBytes: torrent._clStore ? torrent._clStore.bytes : 0,
+    files
+  }
+}
+
+function ensureTorrent (body) {
+  const infoHash = String(body.infoHash || '').toLowerCase()
+  if (!/^[a-f0-9]{40}$/.test(infoHash)) return { error: 'infoHash inválido' }
+  const requestedIdx = Number.isInteger(body.fileIdx) && body.fileIdx >= 0 ? body.fileIdx : null
+  const existing = torrents.get(infoHash)
+  if (existing) {
+    existing.lastAccess = Date.now()
+    if (requestedIdx !== null) existing.selectedFileIdx = requestedIdx
+    if (existing.error && existing.torrent && !existing.torrent.ready) existing.error = null
+    return { entry: existing }
+  }
+
+  const trackers = []
+  const seen = new Set()
+  for (const source of Array.isArray(body.trackers) ? body.trackers : []) {
+    const t = String(source).replace(/^tracker:/, '').trim()
+    if (!t || seen.has(t)) continue
+    seen.add(t)
+    trackers.push(t)
+  }
+  for (const t of DEFAULT_TRACKERS) {
+    if (!seen.has(t)) { seen.add(t); trackers.push(t) }
+  }
+  let magnet = `magnet:?xt=urn:btih:${infoHash}`
+  for (const t of trackers) magnet += `&tr=${encodeURIComponent(t)}`
+  const dn = typeof body.name === 'string' ? body.name.replace(/[\r\n]+/g, ' ').slice(0, 200) : ''
+  if (dn) magnet += `&dn=${encodeURIComponent(dn)}`
+
+  const entry = {
+    infoHash,
+    torrent: null,
+    selectedFileIdx: requestedIdx,
+    activeStreams: 0,
+    streams: new Set(), // leitores ativos (janelas de peças em memória)
+    lastAccess: Date.now(),
+    addedAt: Date.now(),
+    error: null,
+    streamError: null,
+    name: dn || null,
+    cleaned: false,
+    _evictScheduled: false
+  }
+  torrents.set(infoHash, entry)
+
+  ;(async () => {
+    try {
+      // Store em RAM + nenhuma seleção inicial: só baixamos as peças que o player pedir.
+      const torrent = client.add(magnet, { store: StreamStore, storeCacheSlots: 0, deselect: true })
+      entry.torrent = torrent
+      torrent.on('error', (err) => {
+        entry.error = err?.message || 'erro no torrent'
+        console.warn(`[torrent] ${infoHash}: ${entry.error}`)
+      })
+      torrent.on('metadata', () => { entry.error = null })
+      // Peças que chegarem sem leitor interessado (pedidos atrasados) são descartadas.
+      torrent.on('verified', () => scheduleEvict(entry))
+    } catch (err) {
+      entry.error = err?.message || 'não foi possível iniciar o torrent'
+      console.warn(`[torrent] ${infoHash}: ${entry.error}`)
+    }
+  })()
+
+  return { entry }
+}
+
+function destroyEntry (entry) {
+  if (entry.cleaned) return
+  entry.cleaned = true
+  if (torrents.get(entry.infoHash) === entry) torrents.delete(entry.infoHash)
+  for (const reader of [...entry.streams]) {
+    try { reader.cancelWait?.() } catch {}
+  }
+  entry.streams.clear()
+  try {
+    if (entry.torrent) entry.torrent.destroy({ destroyStore: true }, () => {})
+  } catch { /* ignora */ }
+}
+
+// Remove torrents ociosos para liberar memória/conexões.
+setInterval(() => {
+  const now = Date.now()
+  for (const entry of [...torrents.values()]) {
+    if (entry.activeStreams > 0) continue
+    if (now - entry.lastAccess > IDLE_MS) {
+      console.log(`[torrent] removendo ocioso: ${entry.infoHash}`)
+      destroyEntry(entry)
+    }
+  }
+}, 5 * 60 * 1000).unref()
+
+// ---------------------------------------------------------------------------
+// Streaming (janela deslizante em memória)
+// ---------------------------------------------------------------------------
+
+function parseRange (header, size) {
+  if (!header) return { start: 0, end: size - 1, partial: false }
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(header).trim())
+  if (!match) return null
+  if (match[1] === '' && match[2] === '') return null
+  let start
+  let end
+  if (match[1] === '') {
+    const suffix = parseInt(match[2], 10)
+    if (!suffix) return null
+    start = Math.max(0, size - suffix)
+    end = size - 1
+  } else {
+    start = parseInt(match[1], 10)
+    end = match[2] === '' ? size - 1 : Math.min(parseInt(match[2], 10), size - 1)
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return null
+  return { start, end, partial: true }
+}
+
+function writeChunk (res, chunk) {
+  return new Promise((resolve) => {
+    if (res.destroyed || res.writableEnded) { resolve(false); return }
+    if (res.write(chunk)) { resolve(true); return }
+    const onDrain = () => { cleanup(); resolve(true) }
+    const onClose = () => { cleanup(); resolve(false) }
+    const cleanup = () => {
+      res.removeListener('drain', onDrain)
+      res.removeListener('close', onClose)
+    }
+    res.once('drain', onDrain)
+    res.once('close', onClose)
+  })
+}
+
+async function streamDirect (req, res, entry, file, ext) {
+  const size = file.length
+  const range = parseRange(req.headers.range, size)
+  if (!range) {
+    res.writeHead(416, { 'Content-Range': `bytes */${size}`, 'Content-Type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: 'range_invalido' }))
+    return
+  }
+  const headers = {
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Content-Length': range.end - range.start + 1,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff'
+  }
+  if (range.partial) headers['Content-Range'] = `bytes ${range.start}-${range.end}/${size}`
+
+  entry.activeStreams++
+  entry.lastAccess = Date.now()
+  let finished = false
+  const done = () => {
+    if (finished) return
+    finished = true
+    entry.activeStreams = Math.max(0, entry.activeStreams - 1)
+    entry.lastAccess = Date.now()
+  }
+
+  entry.streamError = null
+  const stream = createPieceStream(entry, file, range.start, range.end, { priority: 0, aheadBytes: AHEAD_BYTES })
+  const onClose = () => { try { stream.destroy(new Error('Cliente desconectou')) } catch {} }
+  res.on('close', onClose)
+  let started = false
+  try {
+    for await (const chunk of stream) {
+      if (res.destroyed) break
+      if (!started) {
+        started = true
+        res.writeHead(range.partial ? 206 : 200, headers)
+      }
+      const ok = await writeChunk(res, chunk)
+      if (!ok) break
+    }
+    if (started && !res.writableEnded) res.end()
+    if (!started && !res.destroyed && !res.headersSent) {
+      entry.streamError = 'Nenhum dado foi recebido dos peers.'
+      fail(res, 502, 'stream_vazio', entry.streamError)
+    }
+  } catch (err) {
+    const message = err?.message || 'Falha ao baixar os dados do torrent.'
+    if (!started && !res.headersSent && !res.destroyed) {
+      entry.streamError = message
+      fail(res, 502, 'stream_falhou', message)
+    } else if (!res.destroyed) res.destroy()
+  } finally {
+    res.removeListener('close', onClose)
+    try { stream.destroy() } catch {}
+    done()
+  }
+}
+
+async function streamWithFfmpeg (req, res, entry, file, mode) {
+  if (!ffmpeg.available) {
+    fail(res, 415, 'ffmpeg_missing', 'O navegador não reproduz este formato e o ffmpeg não está disponível.')
+    return
+  }
+  const args = [
+    '-hide_banner', '-loglevel', 'error', '-nostdin',
+    '-i', 'pipe:0',
+    '-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn'
+  ]
+  if (mode === 'transcode') {
+    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p')
+  } else {
+    args.push('-c:v', 'copy')
+  }
+  args.push(
+    '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+    '-f', 'mp4', 'pipe:1'
+  )
+
+  const ff = spawn(ffmpeg.path, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  entry.activeStreams++
+  entry.lastAccess = Date.now()
+  entry.streamError = null
+  let finished = false
+  let stderr = ''
+  let ffExited = false
+  let headersSent = false
+
+  const source = createPieceStream(entry, file, 0, file.length - 1, { priority: 0, aheadBytes: AHEAD_BYTES })
+  const cleanup = (kill) => {
+    if (finished) return
+    finished = true
+    entry.activeStreams = Math.max(0, entry.activeStreams - 1)
+    entry.lastAccess = Date.now()
+    try { source.destroy(new Error('Stream encerrado')) } catch {}
+    try { ff.stdin?.destroy() } catch {}
+    if (kill && !ffExited) { try { ff.kill('SIGKILL') } catch {} }
+  }
+
+  ff.on('error', (err) => {
+    stderr += `\n[spawn] ${err.message}`
+    entry.streamError = `Não foi possível iniciar o ffmpeg: ${err.message}`
+    cleanup(false)
+  })
+  ff.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d.toString() })
+  ff.stdin.on('error', () => {})
+  ff.on('close', (code) => {
+    ffExited = true
+    const cleanErr = stderr.trim()
+    if (code && code !== 0 && cleanErr && cleanErr.length < 500) console.warn(`[ffmpeg] ${entry.infoHash} (${mode}) saiu com ${code}: ${cleanErr}`)
+    cleanup(false)
+  })
+  res.on('close', () => cleanup(true))
+  req.on('aborted', () => cleanup(true))
+
+  source.on('error', (err) => {
+    const message = err?.message || 'Falha ao ler os dados do torrent.'
+    if (!headersSent) entry.streamError = message
+    try { ff.stdin.destroy() } catch {}
+  })
+  source.pipe(ff.stdin)
+
+  try {
+    for await (const chunk of ff.stdout) {
+      if (res.destroyed) break
+      if (!headersSent) {
+        headersSent = true
+        res.writeHead(200, {
+          'Content-Type': 'video/mp4',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Transcode-Mode': mode
+        })
+      }
+      const ok = await writeChunk(res, chunk)
+      if (!ok) break
+    }
+    if (headersSent) {
+      if (!res.writableEnded) res.end()
+    } else if (!res.destroyed && !res.headersSent) {
+      const detail = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0] || 'o ffmpeg não produziu saída'
+      const message = `Não foi possível converter este arquivo (${mode}): ${detail}`
+      if (!entry.streamError) entry.streamError = message
+      fail(res, 502, 'ffmpeg_falhou', message)
+    }
+  } catch (err) {
+    if (!headersSent && !res.headersSent && !res.destroyed) {
+      if (!entry.streamError) entry.streamError = err?.message || 'Falha no ffmpeg'
+      fail(res, 502, 'ffmpeg_falhou', entry.streamError)
+    } else if (!res.destroyed) res.destroy()
+  } finally {
+    cleanup(true)
+  }
+}
+
+function handleTorrentStream (req, res, infoHash, fileIdx, url) {
+  const entry = torrents.get(infoHash)
+  if (!entry) { fail(res, 404, 'torrent_nao_encontrado', 'Este torrent não está mais ativo. Escolha a fonte novamente.'); return }
+  entry.lastAccess = Date.now()
+  const torrent = entry.torrent
+  if (!torrent || !torrent.ready || !torrent.files?.length) {
+    fail(res, 409, 'metadados_indisponiveis', 'Os metadados do torrent ainda não chegaram.')
+    return
+  }
+  const file = torrent.files[fileIdx]
+  if (!file) { fail(res, 404, 'arquivo_nao_encontrado'); return }
+  const ext = extOf(file.name)
+  if (DIRECT_EXTS.has(ext)) {
+    streamDirect(req, res, entry, file, ext).catch((err) => {
+      if (!res.headersSent) fail(res, 500, 'erro_interno', err.message)
+      else try { res.destroy() } catch {}
+    })
+    return
+  }
+  const mode = url.searchParams.get('mode') === 'transcode' ? 'transcode' : 'remux'
+  streamWithFfmpeg(req, res, entry, file, mode).catch((err) => {
+    if (!res.headersSent) fail(res, 500, 'erro_interno', err.message)
+    else try { res.destroy() } catch {}
+  })
+}
+
+// Lê um arquivo pequeno do torrent (legendas) com prioridade baixa, sem competir com o vídeo.
+async function readSmallFile (entry, file, maxBytes, timeoutMs = 45000) {
+  const stream = createPieceStream(entry, file, 0, file.length - 1, { priority: 1, aheadBytes: 4 * 1024 * 1024 })
+  const timer = setTimeout(() => { try { stream.destroy(new Error('Tempo esgotado ao baixar a legenda.')) } catch {} }, timeoutMs)
+  if (timer.unref) timer.unref()
+  const chunks = []
+  let total = 0
+  try {
+    for await (const chunk of stream) {
+      total += chunk.length
+      if (total > maxBytes) { stream.destroy(); throw new Error('Arquivo de legenda grande demais.') }
+      chunks.push(chunk)
+    }
+    return Buffer.concat(chunks)
+  } finally {
+    clearTimeout(timer)
+    try { stream.destroy() } catch {}
+  }
+}
+
+function srtToVtt (input) {
+  let text = input.replace(/^\uFEFF/, '').replace(/\r/g, '')
+  if (/^WEBVTT/.test(text.trimStart())) return text
+  text = text.replace(/^(\d{1,2}:\d{2}:\d{2}),(\d{3})([ \t]*-->[ \t]*)(\d{1,2}:\d{2}:\d{2}),(\d{3})(.*)$/gm,
+    (_m, h1, ms1, arrow, h2, ms2, rest) => `${h1}.${ms1}${arrow}${h2}.${ms2}${rest}`)
+  text = text.replace(/^(\d{1,2}:\d{2}),(\d{3})([ \t]*-->[ \t]*)(\d{1,2}:\d{2}),(\d{3})(.*)$/gm,
+    (_m, t1, ms1, arrow, t2, ms2, rest) => `00:${t1}.${ms1}${arrow}00:${t2}.${ms2}${rest}`)
+  return 'WEBVTT\n\n' + text.trim() + '\n'
+}
+
+async function handleSubtitle (res, infoHash, fileIdx) {
+  const entry = torrents.get(infoHash)
+  if (!entry?.torrent?.ready) { fail(res, 404, 'torrent_nao_encontrado'); return }
+  const file = entry.torrent.files[fileIdx]
+  if (!file || !SUB_EXTS.has(extOf(file.name))) { fail(res, 404, 'legenda_nao_encontrada'); return }
+  entry.lastAccess = Date.now()
+  try {
+    const buf = await readSmallFile(entry, file, 3 * 1024 * 1024)
+    let vtt = buf.toString('utf8')
+    if (extOf(file.name) === 'srt') vtt = srtToVtt(vtt)
+    const body = Buffer.from(vtt, 'utf8')
+    res.writeHead(200, {
+      'Content-Type': 'text/vtt; charset=utf-8',
+      'Content-Length': body.length,
+      'Cache-Control': 'no-store'
+    })
+    res.end(body)
+  } catch (err) {
+    fail(res, 504, 'legenda_indisponivel', err.message)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rotas de API
+// ---------------------------------------------------------------------------
+
+async function handleApi (req, res, url) {
+  const pathname = url.pathname
+  const method = req.method || 'GET'
+
+  if (pathname === '/api/health') {
+    json(res, 200, { ok: true, version: VERSION })
+    return
+  }
+
+  if (pathname === '/api/manifests' && method === 'GET') {
+    json(res, 200, {
+      version: VERSION,
+      addons: addons.map((a) => ({ base: a.base, manifest: a.manifest })),
+      ffmpeg: { available: ffmpeg.available, source: ffmpeg.source, version: ffmpeg.version },
+      translate: config.translate !== false,
+      torrents: torrents.size
+    })
+    return
+  }
+
+  // POST /api/translate { texts: [...] } -> { translations: [...] }
+  if (pathname === '/api/translate' && method === 'POST') {
+    let body
+    try { body = await readJson(req, 512 * 1024) } catch (err) { fail(res, 400, 'json_invalido', err.message); return }
+    const texts = Array.isArray(body.texts) ? body.texts.slice(0, 120).map((t) => String(t ?? '').slice(0, 4000)) : []
+    if (!texts.length) { json(res, 200, { translations: [] }); return }
+    try {
+      const translations = await translator.translateTexts(texts)
+      json(res, 200, { translations })
+    } catch {
+      json(res, 200, { translations: texts })
+    }
+    return
+  }
+
+  // GET /api/catalog?addon=...&type=movie&id=top&extra=genre=Action&skip=0
+  if (pathname === '/api/catalog' && method === 'GET') {
+    const base = url.searchParams.get('addon') || ''
+    const type = url.searchParams.get('type') || ''
+    const id = url.searchParams.get('id') || ''
+    const extra = (url.searchParams.get('extra') || '').replace(/[^\w=&.%+\-]/g, '').slice(0, 300)
+    if (!validType(type) || !validId(id)) { fail(res, 400, 'parametros_invalidos'); return }
+    const addon = addons.find((a) => a.base === base)
+    if (!addon) { fail(res, 404, 'addon_nao_encontrado'); return }
+    const target = `${addon.base}/catalog/${type}/${encodeURIComponent(id)}${extra ? '/' + extra : ''}.json`
+    const cached = cacheGet(target)
+    if (cached) { json(res, 200, cached); return }
+    try {
+      const data = await fetchJson(target, 15000)
+      cacheSet(target, data, 10 * 60 * 1000)
+      json(res, 200, data)
+    } catch (err) {
+      fail(res, 502, 'addon_falhou', err.message)
+    }
+    return
+  }
+
+  // GET /api/meta?type=series&id=tt0903747[&addon=base]
+  if (pathname === '/api/meta' && method === 'GET') {
+    const type = url.searchParams.get('type') || ''
+    const id = url.searchParams.get('id') || ''
+    const base = url.searchParams.get('addon') || ''
+    if (!validType(type) || !validId(id)) { fail(res, 400, 'parametros_invalidos'); return }
+    const candidates = addons
+      .filter((a) => supportsResource(a.manifest, 'meta', type))
+      .filter((a) => !base || a.base === base)
+    if (!candidates.length) { fail(res, 404, 'sem_addon_de_metadados'); return }
+    for (const addon of candidates) {
+      const target = `${addon.base}/meta/${type}/${encodeURIComponent(id)}.json`
+      const cached = cacheGet(target)
+      if (cached) { json(res, 200, { ...cached, _addon: addon.base }); return }
+      try {
+        const data = await fetchJson(target, 15000)
+        if (data && data.meta) {
+          cacheSet(target, data, 6 * 60 * 60 * 1000)
+          json(res, 200, { ...data, _addon: addon.base })
+          return
+        }
+      } catch { /* tenta o próximo addon */ }
+    }
+    fail(res, 404, 'meta_nao_encontrada')
+    return
+  }
+
+  // GET /api/search?q=matrix
+  if (pathname === '/api/search' && method === 'GET') {
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 100)
+    if (!q) { fail(res, 400, 'consulta_vazia'); return }
+    const cacheKey = `search:${q.toLowerCase()}`
+    const cached = cacheGet(cacheKey)
+    if (cached) { json(res, 200, cached); return }
+    const tasks = []
+    for (const addon of addons) {
+      for (const type of ['movie', 'series']) {
+        const catalog = findCatalogWithExtra(addon.manifest, type, 'search')
+        if (!catalog) continue
+        const target = `${addon.base}/catalog/${type}/${encodeURIComponent(catalog.id)}/search=${encodeURIComponent(q)}.json`
+        tasks.push(
+          fetchJson(target, 12000).then((data) => {
+            const metas = Array.isArray(data?.metas) ? data.metas : []
+            return metas.map((m) => ({ ...m, type: m.type || type, _addon: addon.base }))
+          }).catch(() => [])
+        )
+      }
+    }
+    if (!tasks.length) { fail(res, 503, 'sem_addon_de_busca'); return }
+    const groups = await Promise.all(tasks)
+    const seen = new Set()
+    const results = []
+    for (const meta of groups.flat()) {
+      const key = `${meta.type}:${meta.id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      results.push(meta)
+    }
+    const payload = { query: q, results }
+    cacheSet(cacheKey, payload, 10 * 60 * 1000)
+    json(res, 200, payload)
+    return
+  }
+
+  // GET /api/certification?imdb=tt0816692 -> classificação indicativa (ClassInd)
+  if (pathname === '/api/certification' && method === 'GET') {
+    const imdb = (url.searchParams.get('imdb') || '').trim()
+    if (!/^tt\d{5,12}$/.test(imdb)) { fail(res, 400, 'imdb_invalido'); return }
+    const cert = await fetchCertification(imdb)
+    json(res, 200, { imdb, certification: cert.rating || null })
+    return
+  }
+
+  // GET /api/stream?type=movie&id=tt36408401
+  if (pathname === '/api/stream' && method === 'GET') {
+    const type = url.searchParams.get('type') || ''
+    const id = url.searchParams.get('id') || ''
+    if (!validType(type) || !validId(id)) { fail(res, 400, 'parametros_invalidos'); return }
+    const providers = addons.filter((a) => supportsResource(a.manifest, 'stream', type))
+    if (!providers.length) { fail(res, 503, 'sem_addon_de_fontes'); return }
+    const warnings = []
+    const perAddon = await Promise.all(providers.map(async (addon) => {
+      const target = `${addon.base}/stream/${type}/${encodeURIComponent(id)}.json`
+      try {
+        const data = await fetchJson(target, 20000)
+        const streams = Array.isArray(data?.streams) ? data.streams : []
+        return streams.map((s) => ({ ...s, _addon: addon.manifest.name || addon.base, _base: addon.base }))
+      } catch (err) {
+        warnings.push(`${addon.manifest.name || addon.base}: ${err.message}`)
+        return []
+      }
+    }))
+    json(res, 200, { streams: perAddon.flat(), warnings })
+    return
+  }
+
+  // POST /api/torrent { infoHash, fileIdx?, trackers?, name? }
+  if (pathname === '/api/torrent' && method === 'POST') {
+    let body
+    try { body = await readJson(req) } catch (err) { fail(res, 400, 'json_invalido', err.message); return }
+    const result = ensureTorrent(body)
+    if (result.error) { fail(res, 400, 'parametros_invalidos', result.error); return }
+    json(res, 200, statusPayload(result.entry))
+    return
+  }
+
+  // /api/torrent/:hash  |  /api/torrent/:hash/stream/:idx  |  /api/torrent/:hash/subs/:idx.vtt
+  const torrentMatch = /^\/api\/torrent\/([a-f0-9]{40})(?:\/(stream|subs)\/(\d+)(\.vtt)?)?$/.exec(pathname)
+  if (torrentMatch) {
+    const infoHash = torrentMatch[1]
+    const kind = torrentMatch[2]
+    const fileIdx = torrentMatch[3] !== undefined ? parseInt(torrentMatch[3], 10) : null
+
+    if (!kind) {
+      if (method === 'DELETE') {
+        const entry = torrents.get(infoHash)
+        if (entry) destroyEntry(entry)
+        json(res, 200, { ok: true })
+        return
+      }
+      const entry = torrents.get(infoHash)
+      if (!entry) { fail(res, 404, 'torrent_nao_encontrado'); return }
+      entry.lastAccess = Date.now()
+      json(res, 200, statusPayload(entry))
+      return
+    }
+    if (kind === 'stream' && method === 'GET') {
+      handleTorrentStream(req, res, infoHash, fileIdx, url)
+      return
+    }
+    if (kind === 'subs' && torrentMatch[4] && method === 'GET') {
+      await handleSubtitle(res, infoHash, fileIdx)
+      return
+    }
+  }
+
+  fail(res, 404, 'rota_nao_encontrada')
+}
+
+// ---------------------------------------------------------------------------
+// Arquivos estáticos
+// ---------------------------------------------------------------------------
+
+const STATIC_MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8'
+}
+
+function serveStatic (req, res, pathname) {
+  let rel
+  try { rel = decodeURIComponent(pathname) } catch { fail(res, 400, 'url_invalida'); return }
+  if (rel === '/') rel = '/index.html'
+  const filePath = path.normalize(path.join(PUBLIC_DIR, rel))
+  if (filePath !== PUBLIC_DIR && !filePath.startsWith(PUBLIC_DIR + path.sep)) { fail(res, 403, 'proibido'); return }
+  fs.stat(filePath, (err, stat) => {
+    if (err || !stat.isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('404 — não encontrado')
+      return
+    }
+    const ext = path.extname(filePath).toLowerCase()
+    const type = STATIC_MIME[ext] || 'application/octet-stream'
+    const noCache = ext === '.html' || ext === '.js' || ext === '.css'
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Content-Length': stat.size,
+      'Cache-Control': noCache ? 'no-cache' : 'public, max-age=3600',
+      'X-Content-Type-Options': 'nosniff'
+    })
+    if (req.method === 'HEAD') { res.end(); return }
+    fs.createReadStream(filePath).on('error', () => res.destroy()).pipe(res)
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Servidor
+// ---------------------------------------------------------------------------
+
+const server = http.createServer(async (req, res) => {
+  let url
+  try { url = new URL(req.url || '/', 'http://localhost') } catch { fail(res, 400, 'url_invalida'); return }
+
+  if (url.pathname.startsWith('/api/')) {
+    try {
+      await handleApi(req, res, url)
+    } catch (err) {
+      console.error('[api] erro inesperado:', err)
+      fail(res, 500, 'erro_interno', err.message)
+    }
+    return
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    fail(res, 405, 'metodo_nao_permitido')
+    return
+  }
+  serveStatic(req, res, url.pathname)
+})
+
+server.on('clientError', (_err, socket) => {
+  try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n') } catch {}
+})
+
+server.listen(PORT, HOST, async () => {
+  console.log('')
+  console.log(`  EmmanFlix v${VERSION} — streaming pessoal, sem anúncios`)
+  console.log(`  Aberto em: http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`)
+  await Promise.all([loadAddons(), detectFfmpeg(), translator.load()])
+  console.log(`  Addons ativos: ${addons.map((a) => a.manifest.name || a.base).join(', ') || 'nenhum (edite config.json)'}`)
+  console.log(`  ffmpeg: ${ffmpeg.available ? `${ffmpeg.version} (${ffmpeg.source})` : 'indisponível — apenas MP4/WebM tocarão'}`)
+  console.log(`  Buffer de streaming: ${Math.round(AHEAD_BYTES / (1024 * 1024))} MB em RAM · tradução: ${config.translate !== false ? 'ativa' : 'desligada'}`)
+  console.log('')
+})
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    console.log('\nEncerrando EmmanFlix…')
+    for (const entry of [...torrents.values()]) destroyEntry(entry)
+    setTimeout(() => process.exit(0), 400)
+  })
+}

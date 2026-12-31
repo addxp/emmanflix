@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: emmanflix
+    runtime: docker
+    plan: free
+    region: virginia
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: STREAM_BUFFER_MB
+        value: "32"

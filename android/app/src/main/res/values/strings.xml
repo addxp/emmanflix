@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">EmmanFlix</string>
+    <string name="default_server">https://corners-wednesday-single-september.trycloudflare.com</string>
+    <string name="brand_emman">EMMAN</string>
+    <string name="brand_flix">FLIX</string>
+    <string name="setup_kicker">STREAMING PESSOAL</string>
+    <string name="setup_title">Conectar ao servidor</string>
+    <string name="setup_error_default">Não foi possível conectar ao servidor.</string>
+    <string name="setup_error">Não foi possível conectar a %1$s. Verifique se o EmmanFlix está ligado no computador e com internet.</string>
+    <string name="invalid_url">Endereço inválido. Exemplo: https://seu-endereco.trycloudflare.com</string>
+    <string name="server_label">ENDEREÇO DO SERVIDOR</string>
+    <string name="server_hint">https://seu-endereco.trycloudflare.com</string>
+    <string name="connect">Conectar</string>
+    <string name="retry">Tentar novamente</string>
+    <string name="setup_hint">O endereço público começa com https:// e termina em trycloudflare.com. Na mesma rede Wi-Fi do computador, você também pode usar http://192.168.1.108:3000.</string>
+    <string name="exit_hint">Pressione voltar novamente para sair</string>
+</resources>

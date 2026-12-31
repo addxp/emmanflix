@@ -1,0 +1,19 @@
+﻿{
+  "name": "cinelivre",
+  "version": "1.0.0",
+  "private": true,
+  "description": "EmmanFlix — streaming pessoal, sem anúncios: catálogo de filmes e séries com reprodução via torrent em streaming.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.3.0",
+    "webtorrent": "^3.0.21"
+  }
+}

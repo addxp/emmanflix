@@ -1,0 +1,10 @@
+node_modules
+android
+tools
+data
+.git
+.gitignore
+*.apk
+*.idsig
+*.log
+_*

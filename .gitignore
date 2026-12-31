@@ -1,0 +1,13 @@
+node_modules/
+data/
+android/.toolchain/
+android/build/
+android/keystore/
+android/EmmanFlix.apk.idsig
+tools/cloudflared.exe
+*.apk
+*.idsig
+*.log
+*.tmp
+_*
+.env

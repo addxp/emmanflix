@@ -1,0 +1,1197 @@
+// EmmanFlix — SPA: roteamento, início, catálogo, busca e biblioteca.
+
+import {
+  $, $$, api, backdropUrl, debounce, esc, fmtTime, icons, posterUrl, store, toast, translateTexts, yearOf
+} from './api.js'
+import { closePlayer, isPlayerOpen } from './player.js'
+import { closePicker, openStreamPicker, isPickerOpen } from './picker.js'
+import { renderDetail } from './detail.js'
+
+const viewEl = document.getElementById('view')
+const headerEl = document.getElementById('header')
+const searchForm = document.getElementById('searchForm')
+const searchInput = document.getElementById('searchInput')
+const routeBar = document.getElementById('routeBar')
+
+let boot = null
+let metaAddons = []
+let renderToken = 0
+let currentRoute = { name: 'home' }
+let rowObserver = null
+let rowMap = new Map()
+
+const GENRE_PT = {
+  Action: 'Ação', Adventure: 'Aventura', Animation: 'Animação', Biography: 'Biografia', Comedy: 'Comédia',
+  Crime: 'Crime', Documentary: 'Documentário', Drama: 'Drama', Family: 'Família', Fantasy: 'Fantasia',
+  History: 'História', Horror: 'Terror', Mystery: 'Mistério', Romance: 'Romance', 'Sci-Fi': 'Ficção científica',
+  Sport: 'Esporte', Thriller: 'Suspense', War: 'Guerra', Western: 'Faroeste', 'Reality-TV': 'Reality show',
+  'Talk-Show': 'Talk show', 'Game-Show': 'Game show', Music: 'Música', Musical: 'Musical', News: 'Notícias',
+  Short: 'Curta-metragem', 'Film-Noir': 'Noir', 'Sci-Fi & Fantasy': 'Ficção científica e fantasia'
+}
+export function genreLabel (g) { return GENRE_PT[g] || g }
+
+function pad2 (n) { return String(n ?? 0).padStart(2, '0') }
+
+function supports (manifest, name, type) {
+  const resources = manifest.resources || []
+  return resources.some((r) => {
+    if (typeof r === 'string') return r === name
+    if (!r || r.name !== name) return false
+    if (type && Array.isArray(r.types) && r.types.length && !r.types.includes(type)) return false
+    return true
+  })
+}
+
+function withTimeout (promise, ms, fallback) {
+  return Promise.race([
+    Promise.resolve(promise).catch(() => fallback),
+    new Promise((resolve) => setTimeout(() => resolve(fallback), ms))
+  ])
+}
+
+// ---------------------------------------------------------------------------
+// Roteamento
+// ---------------------------------------------------------------------------
+
+function parseRoute () {
+  const hash = location.hash || '#/'
+  const raw = hash.slice(1) || '/'
+  const [pathPart, queryPart] = raw.split('?')
+  let segs
+  try { segs = pathPart.split('/').filter(Boolean).map(decodeURIComponent) } catch { segs = [] }
+  const params = new URLSearchParams(queryPart || '')
+  if (!segs.length) return { name: 'home' }
+  if (segs[0] === 'movies') return { name: 'catalog', type: 'movie', genre: params.get('genre') || '', sort: params.get('sort') || '' }
+  if (segs[0] === 'series') return { name: 'catalog', type: 'series', genre: params.get('genre') || '', sort: params.get('sort') || '' }
+  if (segs[0] === 'library') return { name: 'library' }
+  if (segs[0] === 'search') return { name: 'search', q: params.get('q') || '' }
+  if (segs[0] === 'title' && (segs[1] === 'movie' || segs[1] === 'series') && segs[2]) return { name: 'detail', type: segs[1], id: segs[2] }
+  return { name: 'notfound' }
+}
+
+function setActiveNav (route) {
+  let active = ''
+  if (route.name === 'home') active = 'home'
+  else if (route.name === 'catalog') active = route.type === 'movie' ? 'movies' : 'series'
+  else if (route.name === 'library') active = 'library'
+  else if (route.name === 'search') active = 'search'
+  $$('.nav a[data-nav], .bottom-nav a[data-nav]').forEach((a) => {
+    const on = a.dataset.nav === active
+    a.classList.toggle('active', on)
+    if (on) a.setAttribute('aria-current', 'page')
+    else a.removeAttribute('aria-current')
+  })
+}
+
+function stopRowObserver () {
+  if (rowObserver) { rowObserver.disconnect(); rowObserver = null }
+  rowMap = new Map()
+}
+
+let routeRendering = false
+
+function pulseRouteIn () {
+  viewEl.classList.remove('route-in')
+  void viewEl.offsetWidth
+  viewEl.classList.add('route-in')
+}
+
+async function renderRoute ({ keepScroll = false } = {}) {
+  const token = ++renderToken
+  stopRowObserver()
+  routeRendering = true
+  routeBar?.classList.add('active')
+  try {
+    if (isPlayerOpen()) closePlayer()
+    if (isPickerOpen()) closePicker()
+    const route = parseRoute()
+    currentRoute = route
+    setActiveNav(route)
+    const scrollY = window.scrollY
+    if (!keepScroll) window.scrollTo(0, 0)
+    if (!keepScroll) pulseRouteIn()
+    if (route.name === 'home') await renderHome(token)
+    else if (route.name === 'catalog') await renderCatalog(token, route)
+    else if (route.name === 'search') {
+      searchInput.value = route.q
+      await renderSearch(token, route.q)
+    } else if (route.name === 'library') await renderLibrary(token)
+    else if (route.name === 'detail') {
+      await renderDetail(viewEl, route, { isStale: () => token !== renderToken, refresh: () => renderRoute({ keepScroll: true }), genreLabel, catalogInfo: (type, id) => catalogFor(type, id) })
+    } else renderNotFound()
+    if (token !== renderToken) return
+    if (keepScroll) window.scrollTo(0, scrollY)
+  } catch (err) {
+    if (token === renderToken) renderError(err)
+  } finally {
+    if (token === renderToken) {
+      routeRendering = false
+      routeBar?.classList.remove('active')
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Cartões e fileiras
+// ---------------------------------------------------------------------------
+
+function favButtonHtml (type, meta) {
+  const on = store.isInList(type, meta.id)
+  const name = meta.name || meta.title || ''
+  return `<button class="card-fav ${on ? 'on' : ''}" data-fav="1" aria-pressed="${on}" aria-label="${on ? 'Remover da Minha Lista' : 'Adicionar à Minha Lista'}" title="${on ? 'Remover da Minha Lista' : 'Minha Lista'}"
+    data-type="${esc(type)}" data-id="${esc(meta.id)}" data-name="${esc(name)}"
+    data-poster="${esc(meta.poster || '')}" data-background="${esc(meta.background || '')}">${on ? icons.check : icons.plus}</button>`
+}
+
+function cardHtml (meta, type, { fav = true } = {}) {
+  const name = meta.name || ''
+  const poster = posterUrl(meta.poster, 'medium')
+  return `<div class="card" tabindex="0" role="link" aria-label="${esc(name)}" data-href="#/title/${type}/${encodeURIComponent(meta.id)}">
+    <div class="card-poster">
+      <div class="card-fallback">${esc(name)}</div>
+      ${poster ? `<img loading="lazy" decoding="async" src="${esc(poster)}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ''}
+      ${meta.imdbRating ? `<span class="card-rate">${icons.star}${esc(meta.imdbRating)}</span>` : ''}
+      ${fav ? favButtonHtml(type, meta) : ''}
+      <span class="card-play-hint">${icons.play}</span>
+    </div>
+    <div class="card-title">${esc(name)}</div>
+  </div>`
+}
+
+function skeletonCards (count = 8) {
+  return Array.from({ length: count }, () => `<div class="sk-card"><div class="sk-poster sk-block"></div><div class="sk-line sk-block"></div><div class="sk-line sk-block" style="width:62%"></div></div>`).join('')
+}
+
+function continueCardHtml (entry) {
+  const pct = Math.max(2, Math.min(98, Math.round((entry.currentTime / entry.duration) * 100)))
+  const poster = posterUrl(entry.poster, 'medium')
+  const sub = entry.type === 'series' && entry.season !== null && entry.season !== undefined
+    ? `T${pad2(entry.season)} E${pad2(entry.episode)} · ${fmtTime(entry.currentTime)}`
+    : `${fmtTime(entry.currentTime)} assistidos`
+  return `<div class="card card-continue" tabindex="0" role="button" aria-label="Continuar ${esc(entry.name)}"
+      data-continue="1" data-type="${esc(entry.type)}" data-id="${esc(entry.id)}" data-name="${esc(entry.name)}"
+      data-poster="${esc(entry.poster || '')}" data-background="${esc(entry.background || '')}"
+      data-season="${entry.season ?? ''}" data-episode="${entry.episode ?? ''}" data-episode-id="${esc(entry.episodeId || '')}"
+      data-episode-title="${esc(entry.episodeTitle || '')}">
+    <div class="card-poster">
+      <div class="card-fallback">${esc(entry.name)}</div>
+      ${poster ? `<img loading="lazy" decoding="async" src="${esc(poster)}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ''}
+      <span class="card-play-hint">${icons.play}</span>
+      <div class="card-progress"><span style="width:${pct}%"></span></div>
+    </div>
+    <div class="card-title">${esc(entry.name)}</div>
+    <div class="card-sub">${esc(sub)}</div>
+  </div>`
+}
+
+const SECTION_EYEBROWS = {
+  trending: 'Em alta',
+  new: 'Lançamentos',
+  'movies-popular': 'Filmes',
+  'series-popular': 'Séries',
+  'top-rated': 'Aclamados',
+  recommended: 'Para você',
+  'continue-section': 'Continuar'
+}
+
+function bindRowPager (wrap) {
+  const row = wrap.querySelector('.row')
+  const pager = wrap.closest('.section')?.querySelector('[data-pager]')
+  if (!row || !pager) return
+  const render = () => {
+    const max = row.scrollWidth - row.clientWidth
+    if (max <= 8 || row.children.length < 2) {
+      pager.innerHTML = ''
+      pager.dataset.count = '0'
+      return
+    }
+    const count = Math.max(2, Math.min(6, Math.round(row.scrollWidth / Math.max(1, row.clientWidth))))
+    if (pager.dataset.count !== String(count)) {
+      pager.dataset.count = String(count)
+      pager.innerHTML = Array.from({ length: count }, (_, i) => `<button type="button" class="pager-dot" data-page="${i}" aria-label="Ir para a página ${i + 1}"></button>`).join('')
+      pager.querySelectorAll('.pager-dot').forEach((dot) => {
+        dot.addEventListener('click', () => {
+          const idx = Number(dot.dataset.page)
+          row.scrollTo({ left: idx * ((row.scrollWidth - row.clientWidth) / Math.max(1, count - 1)), behavior: 'smooth' })
+        })
+      })
+    }
+    const activeIdx = Math.round((Math.max(0, row.scrollLeft) / max) * (count - 1))
+    pager.querySelectorAll('.pager-dot').forEach((dot, i) => dot.classList.toggle('active', i === activeIdx))
+  }
+  if (!wrap.dataset.pagerBound) {
+    wrap.dataset.pagerBound = '1'
+    let raf = 0
+    row.addEventListener('scroll', () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(render)
+    }, { passive: true })
+    window.addEventListener('resize', () => {
+      clearTimeout(wrap._pagerTimer)
+      wrap._pagerTimer = setTimeout(render, 150)
+    })
+  }
+  render()
+}
+
+function attachRowArrows (root) {
+  $$('.row-wrap', root).forEach((wrap) => {
+    const row = wrap.querySelector('.row')
+    if (!wrap.dataset.arrowsBound) {
+      wrap.dataset.arrowsBound = '1'
+      const left = wrap.querySelector('.row-arrow.left')
+      const right = wrap.querySelector('.row-arrow.right')
+      const scroll = (dir) => row?.scrollBy({ left: dir * row.clientWidth * 0.85, behavior: 'smooth' })
+      left?.addEventListener('click', () => scroll(-1))
+      right?.addEventListener('click', () => scroll(1))
+    }
+    bindRowPager(wrap)
+  })
+}
+
+function rowShell (row) {
+  const eyebrow = SECTION_EYEBROWS[row.key] || 'EmmanFlix'
+  return `<section class="section" data-row-key="${esc(row.key)}">
+    <div class="section-head">
+      <div class="section-heading">
+        <span class="section-eyebrow">${esc(eyebrow)}</span>
+        <div class="section-title-row">
+          <h2>${esc(row.title)}</h2>
+          ${row.seeAll ? `<a class="see-all" href="${esc(row.seeAll)}">Ver tudo ${icons.right}</a>` : ''}
+        </div>
+      </div>
+      <div class="row-pager" data-pager aria-hidden="true"></div>
+    </div>
+    <div class="row-wrap">
+      <button class="row-arrow left" tabindex="-1" aria-label="Rolar para a esquerda">${icons.left}</button>
+      <div class="row" data-row-body>${skeletonCards(8)}</div>
+      <button class="row-arrow right" tabindex="-1" aria-label="Rolar para a direita">${icons.right}</button>
+    </div>
+  </section>`
+}
+
+function continueSectionHtml (list) {
+  return `<section class="section" id="continue-section">
+    <div class="section-head">
+      <div class="section-heading">
+        <span class="section-eyebrow">Continuar</span>
+        <div class="section-title-row">
+          <h2>Continuar assistindo</h2>
+          <span class="hint">${list.length} ${list.length === 1 ? 'título' : 'títulos'}</span>
+        </div>
+      </div>
+      <div class="row-pager" data-pager aria-hidden="true"></div>
+    </div>
+    <div class="row-wrap">
+      <button class="row-arrow left" tabindex="-1" aria-label="Rolar para a esquerda">${icons.left}</button>
+      <div class="row">${list.map(continueCardHtml).join('')}</div>
+      <button class="row-arrow right" tabindex="-1" aria-label="Rolar para a direita">${icons.right}</button>
+    </div>
+  </section>`
+}
+
+// ---------------------------------------------------------------------------
+// Catálogos (consulta aos addons de metadados)
+// ---------------------------------------------------------------------------
+
+function catalogFor (type, catalogId, extraName) {
+  for (const addon of metaAddons) {
+    for (const c of addon.manifest.catalogs || []) {
+      if (c.type !== type || c.id !== catalogId) continue
+      if (extraName) {
+        const supported = c.extraSupported || (c.extra || []).map((e) => e.name)
+        if (!supported.includes(extraName)) continue
+      }
+      return { addon: addon.base, catalog: c }
+    }
+  }
+  return null
+}
+
+function filterOptionsFor (info) {
+  if (!info) return []
+  const extra = info.catalog.extra || []
+  const opts = extra.find((e) => e.name === 'genre')?.options
+  if (Array.isArray(opts) && opts.length) return opts
+  return Array.isArray(info.catalog.genres) ? info.catalog.genres : []
+}
+
+function rowSource (info, type, extra = {}) {
+  if (!info) return null
+  return { addon: info.addon, type, catalogId: info.catalog.id, extra }
+}
+
+function buildHomeRows (heroMeta, recRow) {
+  const topMovie = catalogFor('movie', 'top')
+  const topSeries = catalogFor('series', 'top')
+  const yearMovie = catalogFor('movie', 'year')
+  const yearSeries = catalogFor('series', 'year')
+  const rateMovie = catalogFor('movie', 'imdbRating')
+  const rateSeries = catalogFor('series', 'imdbRating')
+  const rows = []
+  const add = (row) => {
+    if (row.sources.length) rows.push(row)
+  }
+
+  add({
+    key: 'trending',
+    title: 'Em alta',
+    hint: 'Filmes e séries em destaque',
+    sources: [rowSource(topMovie, 'movie'), rowSource(topSeries, 'series')].filter(Boolean)
+  })
+  add({
+    key: 'new',
+    title: 'Lançamentos',
+    hint: 'Novidades recentes',
+    sources: [rowSource(yearMovie, 'movie'), rowSource(yearSeries, 'series')].filter(Boolean),
+    seeAll: '#/movies?sort=release'
+  })
+  add({
+    key: 'movies-popular',
+    title: 'Filmes populares',
+    sources: [rowSource(topMovie, 'movie')].filter(Boolean),
+    seeAll: '#/movies?sort=popular'
+  })
+  add({
+    key: 'series-popular',
+    title: 'Séries populares',
+    sources: [rowSource(topSeries, 'series')].filter(Boolean),
+    seeAll: '#/series?sort=popular'
+  })
+  add({
+    key: 'top-rated',
+    title: 'Mais bem avaliados',
+    hint: 'Notas IMDb',
+    sources: [rowSource(rateMovie, 'movie'), rowSource(rateSeries, 'series')].filter(Boolean),
+    sortBy: 'rating',
+    seeAll: '#/movies?sort=rating'
+  })
+  if (recRow) add(recRow)
+  return rows
+}
+
+async function buildRecommendedRow (token, heroMeta) {
+  const saved = store.getList()
+  const cont = store.continueWatching()
+  const signals = [...cont, ...saved]
+  let genre = ''
+  let type = 'movie'
+  let basis = ''
+  if (signals.length) {
+    const first = signals[0]
+    const data = await withTimeout(api.getMeta(first.type, first.id), 3500, null)
+    if (token !== renderToken) return null
+    const full = data?.meta
+    const gs = (full?.genres || full?.genre || []).filter(Boolean)
+    if (gs.length) {
+      genre = gs[0]
+      type = first.type === 'series' ? 'series' : 'movie'
+      basis = first.name || full?.name || ''
+    }
+  }
+  if (!genre && heroMeta) {
+    const gs = (heroMeta.genres || heroMeta.genre || []).filter(Boolean)
+    if (gs.length) {
+      genre = gs[0]
+      type = 'movie'
+      basis = heroMeta.name || ''
+    }
+  }
+  if (!genre) return null
+  const info = catalogFor(type, 'top')
+  if (!info) return null
+  const exclude = new Set([
+    ...cont.map((e) => `${e.type}:${e.id}`),
+    ...saved.map((e) => `${e.type}:${e.id}`)
+  ])
+  if (heroMeta) exclude.add(`movie:${heroMeta.id}`)
+  return {
+    key: 'recommended',
+    title: 'Recomendados',
+    hint: basis ? `Baseado em ${basis}` : genreLabel(genre),
+    seeAll: `#/${type === 'series' ? 'series' : 'movies'}?genre=${encodeURIComponent(genre)}&sort=popular`,
+    sources: [{ addon: info.addon, type, catalogId: info.catalog.id, extra: { genre } }],
+    exclude
+  }
+}
+
+async function fetchRowMetas (row) {
+  const results = await Promise.allSettled(row.sources.map(async (src) => {
+    const data = await api.getCatalog(src.addon, src.type, src.catalogId, { ...(src.extra || {}), skip: 0 })
+    const metas = (data.metas || [])
+      .filter((m) => m && m.id)
+      .map((m) => ({ ...m, type: m.type === 'series' || m.type === 'movie' ? m.type : src.type }))
+    return metas
+  }))
+  const lists = results.filter((r) => r.status === 'fulfilled').map((r) => r.value).filter((l) => l.length)
+  if (!lists.length && results.every((r) => r.status === 'rejected')) {
+    throw results[0].reason || new Error('Falha ao carregar a fileira')
+  }
+  const seen = new Set()
+  const exclude = row.exclude || new Set()
+  const out = []
+  const push = (m) => {
+    if (!m || !m.id) return
+    const k = `${m.type}:${m.id}`
+    if (seen.has(k) || exclude.has(k)) return
+    seen.add(k)
+    out.push(m)
+  }
+  if (row.sortBy === 'rating') {
+    lists.flat().sort((a, b) => (Number(b.imdbRating) || 0) - (Number(a.imdbRating) || 0)).forEach(push)
+  } else if (lists.length === 1) {
+    lists[0].forEach(push)
+  } else {
+    const max = Math.max(...lists.map((l) => l.length))
+    for (let i = 0; i < max; i++) {
+      for (const list of lists) if (list[i]) push(list[i])
+    }
+  }
+  return out.slice(0, 22)
+}
+
+async function loadRowInto (section, row, token) {
+  const body = section.querySelector('[data-row-body]')
+  if (!body) return
+  try {
+    const metas = await fetchRowMetas(row)
+    if (token !== renderToken) return
+    if (!metas.length) {
+      body.innerHTML = '<div class="row-msg">Nenhum título disponível nesta fileira agora.</div>'
+      return
+    }
+    body.innerHTML = metas.map((m) => cardHtml(m, m.type || 'movie')).join('')
+    body.classList.add('loaded')
+    const wrap = body.closest('.row-wrap')
+    if (wrap) bindRowPager(wrap)
+  } catch (err) {
+    if (token !== renderToken) return
+    body.innerHTML = `<div class="row-msg">Não foi possível carregar esta fileira: ${esc(err.message || 'erro desconhecido')}</div>`
+  }
+}
+
+function ensureRowObserver (token) {
+  if (rowObserver) return rowObserver
+  rowObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue
+      rowObserver?.unobserve(entry.target)
+      const section = entry.target
+      if (section.dataset.loaded) continue
+      section.dataset.loaded = '1'
+      const row = rowMap.get(section.dataset.rowKey)
+      if (row) loadRowInto(section, row, token)
+    }
+  }, { rootMargin: '480px 0px' })
+  return rowObserver
+}
+
+function observeRowSections (root, rows, token) {
+  rows.forEach((r) => rowMap.set(r.key, r))
+  const sections = $$('.section[data-row-key]', root)
+  const loadAll = () => sections.forEach((section) => {
+    if (section.dataset.loaded) return
+    section.dataset.loaded = '1'
+    const row = rowMap.get(section.dataset.rowKey)
+    if (row) loadRowInto(section, row, token)
+  })
+  if (!('IntersectionObserver' in window)) { loadAll(); return }
+  const observer = ensureRowObserver(token)
+  sections.forEach((s) => observer.observe(s))
+}
+
+// ---------------------------------------------------------------------------
+// Início
+// ---------------------------------------------------------------------------
+
+const STAR_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2Z"/></svg>'
+
+function skeletonHeroHtml () {
+  return `<div class="hero-skeleton">
+    <div class="sk-line sk-block" style="width:120px;height:14px"></div>
+    <div class="sk-line sk-block" style="width:min(430px,72vw);height:58px;margin-top:18px"></div>
+    <div class="sk-line sk-block" style="width:220px;height:16px;margin-top:20px"></div>
+    <div class="sk-line sk-block" style="width:min(520px,86vw);height:14px;margin-top:22px"></div>
+    <div class="sk-line sk-block" style="width:min(460px,80vw);height:14px;margin-top:10px"></div>
+    <div class="sk-line sk-block" style="width:340px;height:48px;margin-top:28px;border-radius:12px"></div>
+  </div>
+  <p class="hero-loading-text">Carregando destaque…</p>`
+}
+
+function heroHtml (meta) {
+  const name = meta.name || ''
+  const bg = backdropUrl(meta.background, 'large')
+  const year = yearOf(meta)
+  const genres = (meta.genres || meta.genre || []).slice(0, 3).map(genreLabel)
+  const bits = ['<span class="hero-chip">Filme</span>']
+  if (year) bits.push(`<span>${esc(year)}</span>`)
+  if (meta.imdbRating) bits.push(`<span class="rating">${STAR_SVG}<b>${esc(meta.imdbRating)}</b></span>`)
+  if (meta.runtime) bits.push(`<span>${esc(meta.runtime)}</span>`)
+  if (genres.length) bits.push(`<span class="hero-genres">${esc(genres.join(' · '))}</span>`)
+  const metaLine = bits.join('')
+  const inList = store.isInList('movie', meta.id)
+  return `
+    ${bg ? `<div class="hero-bg" style="background-image:url('${esc(bg)}')"></div>` : ''}
+    <div class="hero-vignette" aria-hidden="true"></div>
+    <div class="hero-content">
+      <div class="hero-meta">${metaLine}</div>
+      <h1 class="hero-title">${esc(name)}</h1>
+      ${meta.description ? `<p class="hero-desc">${esc(meta.description)}</p>` : ''}
+      <div class="hero-actions">
+        <button class="btn btn-primary btn-lg" data-hero-play>${icons.play} Assistir agora</button>
+        <a class="btn btn-glass btn-lg" href="#/title/movie/${encodeURIComponent(meta.id)}">${icons.info} Mais informações</a>
+        <button class="btn btn-glass btn-lg btn-icon btn-fav ${inList ? 'on' : ''}" data-fav="1" data-fav-icon="1" data-fav-label="Minha lista" data-fav-on="Na lista" aria-pressed="${inList}" aria-label="${inList ? 'Remover da Minha Lista' : 'Adicionar à Minha Lista'}" title="${inList ? 'Remover da Minha Lista' : 'Minha lista'}"
+          data-type="movie" data-id="${esc(meta.id)}" data-name="${esc(name)}"
+          data-poster="${esc(meta.poster || '')}" data-background="${esc(meta.background || '')}">${inList ? icons.check : icons.plus}</button>
+      </div>
+    </div>`
+}
+
+function fallbackHeroHtml (message) {
+  return `<div class="hero-vignette" aria-hidden="true"></div>
+    <div class="hero-content">
+      <div class="hero-meta"><span class="hero-chip">EmmanFlix</span></div>
+      <h1 class="hero-title">Filmes e séries,<br>sem interrupções.</h1>
+      <p class="hero-desc">${esc(message || 'Escolha um título no catálogo abaixo para começar.')}</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="#/movies">${icons.film} Explorar filmes</a>
+        <a class="btn btn-glass btn-lg" href="#/series">Explorar séries</a>
+      </div>
+    </div>`
+}
+
+async function renderHome (token) {
+  document.title = 'EmmanFlix — filmes e séries em streaming'
+  viewEl.innerHTML = `
+    <section class="hero hero-loading" id="hero">${skeletonHeroHtml()}</section>
+    <div class="sections" id="sections"></div>`
+  const heroEl = $('#hero', viewEl)
+  const sections = $('#sections', viewEl)
+
+  const topInfo = catalogFor('movie', 'top')
+  let heroMeta = null
+  if (topInfo) {
+    try {
+      const data = await withTimeout(api.getCatalog(topInfo.addon, 'movie', topInfo.catalog.id, { skip: 0 }), 9000, null)
+      if (token !== renderToken) return
+      const metas = (data?.metas || []).filter((m) => m && m.id)
+      const candidate = metas.find((m) => m.background && m.description) || metas.find((m) => m.background) || metas[0]
+      if (candidate) {
+        const full = await withTimeout(api.getMeta('movie', candidate.id).catch(() => null), 4000, null)
+        if (token !== renderToken) return
+        heroMeta = { ...candidate, ...(full?.meta || {}), type: 'movie' }
+      }
+    } catch { /* hero cai no fallback abaixo */ }
+  }
+
+  if (heroMeta) {
+    heroEl.classList.remove('hero-loading')
+    heroEl.classList.add('hero-ready')
+    heroEl.innerHTML = heroHtml(heroMeta)
+    const heroDesc = heroEl.querySelector('.hero-desc')
+    if (heroDesc && heroMeta.description) {
+      translateTexts([heroMeta.description]).then(([translated]) => {
+        if (token !== renderToken || !heroDesc.isConnected) return
+        if (translated && translated !== heroMeta.description) heroDesc.textContent = translated
+      }).catch(() => { /* mantém o original */ })
+    }
+    heroEl.querySelector('[data-hero-play]')?.addEventListener('click', () => {
+      openStreamPicker({
+        media: {
+          type: 'movie',
+          id: heroMeta.id,
+          name: heroMeta.name,
+          poster: heroMeta.poster || '',
+          background: heroMeta.background || '',
+          meta: heroMeta
+        }
+      })
+    })
+  } else {
+    heroEl.classList.remove('hero-loading')
+    heroEl.classList.add('hero-ready')
+    heroEl.innerHTML = fallbackHeroHtml('Não foi possível carregar o destaque agora, mas o catálogo continua disponível abaixo.')
+  }
+
+  const rows = buildHomeRows(heroMeta, null)
+  const continueList = store.continueWatching()
+  const html = []
+  html.push(rows.map(rowShell).join(''))
+  if (continueList.length) html.push(continueSectionHtml(continueList))
+  if (!rows.length) {
+    html.push(`<div class="empty-state">
+      <span class="empty-icon">${icons.film}</span>
+      <h3>Nenhum catálogo disponível</h3>
+      <p>Verifique os addons configurados em <code>config.json</code> e reinicie o servidor.</p>
+    </div>`)
+  }
+  sections.innerHTML = html.join('')
+  attachRowArrows(sections)
+  observeRowSections(sections, rows, token)
+
+  // Fileira "Recomendados": depende dos gostos salvos (ou do destaque atual).
+  buildRecommendedRow(token, heroMeta).then((recRow) => {
+    if (token !== renderToken || !recRow) return
+    const holder = document.createElement('div')
+    holder.innerHTML = rowShell(recRow)
+    const section = holder.firstElementChild
+    if (!section) return
+    const continueSec = $('#continue-section', sections)
+    if (continueSec) sections.insertBefore(section, continueSec)
+    else sections.appendChild(section)
+    attachRowArrows(sections)
+    rowMap.set(recRow.key, recRow)
+    if ('IntersectionObserver' in window) ensureRowObserver(token).observe(section)
+    else {
+      section.dataset.loaded = '1'
+      loadRowInto(section, recRow, token)
+    }
+  }).catch(() => { /* sem recomendações agora */ })
+}
+
+// ---------------------------------------------------------------------------
+// Catálogo (Filmes / Séries)
+// ---------------------------------------------------------------------------
+
+const SORT_DEFS = [
+  { id: 'popular', label: 'Populares', catalogId: 'top', filterLabel: 'Gênero' },
+  { id: 'release', label: 'Lançamentos', catalogId: 'year', filterLabel: 'Ano' },
+  { id: 'rating', label: 'Mais bem avaliados', catalogId: 'imdbRating', filterLabel: 'Gênero' }
+]
+
+function emptyStateHtml ({ icon = '', title, text = '', action = '' }) {
+  return `<div class="empty-state">
+    ${icon ? `<span class="empty-icon">${icon}</span>` : ''}
+    <h3>${esc(title)}</h3>
+    ${text ? `<p>${text}</p>` : ''}
+    ${action}
+  </div>`
+}
+
+async function renderCatalog (token, route) {
+  const type = route.type
+  const isMovie = type === 'movie'
+  const label = isMovie ? 'Filmes' : 'Séries'
+  const baseHash = isMovie ? '#/movies' : '#/series'
+  document.title = `${label} — EmmanFlix`
+
+  const availableSorts = SORT_DEFS.filter((d) => catalogFor(type, d.catalogId))
+  if (!availableSorts.length) {
+    viewEl.innerHTML = `<div class="page">${emptyStateHtml({ icon: icons.film, title: 'Catálogo indisponível', text: `Nenhum addon de catálogo disponível para ${esc(label.toLowerCase())}.` })}</div>`
+    return
+  }
+  const initialDef = availableSorts.find((d) => d.id === route.sort) || availableSorts[0]
+  const initialFilters = filterOptionsFor(catalogFor(type, initialDef.catalogId))
+  const state = {
+    sort: initialDef.id,
+    filter: initialFilters.includes(route.genre) ? route.genre : '',
+    items: [],
+    loading: false,
+    done: false
+  }
+
+  viewEl.innerHTML = `<div class="page catalog-page">
+    <header class="page-head">
+      <span class="eyebrow">Catálogo EmmanFlix</span>
+      <h1 class="page-title">${label}</h1>
+      <p class="page-sub" id="catalogSub">Escolha uma ordenação e refine por filtro.</p>
+    </header>
+    <div class="catalog-toolbar">
+      <div class="toolbar-row">
+        <span class="toolbar-label">Ordenar por</span>
+        <div class="tabs" id="sortTabs" role="tablist" aria-label="Ordenação"></div>
+      </div>
+      <div class="toolbar-row">
+        <span class="toolbar-label" id="filterLabel">Gênero</span>
+        <div class="tabs filter-tabs" id="genreTabs"></div>
+      </div>
+    </div>
+    <div class="grid" id="catalogGrid">${skeletonCards(12)}</div>
+    <div class="load-more" id="loadMoreWrap"></div>
+  </div>`
+
+  const subEl = $('#catalogSub', viewEl)
+  const sortTabs = $('#sortTabs', viewEl)
+  const filterLabel = $('#filterLabel', viewEl)
+  const filterTabs = $('#genreTabs', viewEl)
+  const gridEl = $('#catalogGrid', viewEl)
+  const moreEl = $('#loadMoreWrap', viewEl)
+
+  function currentDef () { return SORT_DEFS.find((d) => d.id === state.sort) || SORT_DEFS[0] }
+
+  function syncHash () {
+    const params = new URLSearchParams()
+    if (state.sort && state.sort !== 'popular') params.set('sort', state.sort)
+    if (state.filter) params.set('genre', state.filter)
+    const qs = params.toString()
+    try { history.replaceState(null, '', qs ? `${baseHash}?${qs}` : baseHash) } catch { /* ignora */ }
+  }
+
+  function renderSortTabs () {
+    sortTabs.innerHTML = availableSorts.map((d) => `<button class="tab ${state.sort === d.id ? 'active' : ''}" data-sort="${d.id}" role="tab" aria-selected="${state.sort === d.id}">${esc(d.label)}</button>`).join('')
+    sortTabs.querySelectorAll('[data-sort]').forEach((btn) => btn.addEventListener('click', () => {
+      if (state.sort === btn.dataset.sort) return
+      state.sort = btn.dataset.sort
+      state.filter = ''
+      renderSortTabs()
+      renderFilterTabs()
+      syncHash()
+      loadPage(true)
+    }))
+  }
+
+  function renderFilterTabs () {
+    const def = currentDef()
+    const info = catalogFor(type, def.catalogId)
+    const options = filterOptionsFor(info)
+    if (state.filter && !options.includes(state.filter)) state.filter = ''
+    filterLabel.textContent = def.filterLabel
+    const chips = [{ value: '', label: 'Todos' }, ...options.map((o) => ({ value: o, label: def.id === 'release' ? o : genreLabel(o) }))]
+    filterTabs.innerHTML = chips.map((c) => `<button class="tab tab-sm ${state.filter === c.value ? 'active' : ''}" data-filter="${esc(c.value)}">${esc(c.label)}</button>`).join('')
+    filterTabs.querySelectorAll('[data-filter]').forEach((btn) => btn.addEventListener('click', () => {
+      if (state.filter === btn.dataset.filter) return
+      state.filter = btn.dataset.filter
+      renderFilterTabs()
+      syncHash()
+      loadPage(true)
+    }))
+  }
+
+  function updateSub () {
+    const def = currentDef()
+    const filterText = state.filter ? ` · ${def.filterLabel.toLowerCase()}: ${def.id === 'release' ? state.filter : genreLabel(state.filter)}` : ''
+    if (!state.items.length) subEl.textContent = `${label} · ${def.label}${filterText}`
+    else subEl.textContent = `${state.items.length} ${state.items.length === 1 ? 'título' : 'títulos'} · ${def.label}${filterText}`
+  }
+
+  function renderMore () {
+    if (!state.items.length) { moreEl.innerHTML = ''; return }
+    if (state.done) {
+      moreEl.innerHTML = `<span class="end-note">Você chegou ao fim · ${state.items.length} ${state.items.length === 1 ? 'título' : 'títulos'}</span>`
+      return
+    }
+    moreEl.innerHTML = `<button class="btn btn-glass" id="loadMoreBtn">${state.loading ? '<span class="spinner sm"></span> Carregando…' : 'Carregar mais'}</button>`
+    const btn = $('#loadMoreBtn', moreEl)
+    if (btn) {
+      btn.disabled = state.loading
+      btn.addEventListener('click', () => loadPage(false))
+    }
+  }
+
+  function renderGrid (append = false) {
+    if (!state.items.length) {
+      gridEl.innerHTML = `<div style="grid-column:1/-1">${emptyStateHtml({
+        icon: icons.film,
+        title: 'Nenhum título encontrado',
+        text: 'Não há resultados para essa combinação de filtro e ordenação. Tente outro filtro.',
+        action: '<button class="btn btn-glass btn-sm" id="clearFilterBtn">Limpar filtros</button>'
+      })}</div>`
+      const clearBtn = $('#clearFilterBtn', gridEl)
+      if (clearBtn) {
+        clearBtn.addEventListener('click', () => {
+          state.filter = ''
+          renderFilterTabs()
+          syncHash()
+          loadPage(true)
+        })
+      }
+      return
+    }
+    const html = state.items.map((m) => cardHtml(m, m.type === 'series' ? 'series' : 'movie')).join('')
+    if (append) gridEl.insertAdjacentHTML('beforeend', html)
+    else gridEl.innerHTML = html
+  }
+
+  async function loadPage (reset) {
+    if (state.loading) return
+    const def = currentDef()
+    const info = catalogFor(type, def.catalogId)
+    if (!info) {
+      gridEl.innerHTML = `<div style="grid-column:1/-1">${emptyStateHtml({ title: 'Catálogo indisponível', text: 'Este addon não oferece essa ordenação.' })}</div>`
+      return
+    }
+    state.loading = true
+    if (reset) {
+      state.items = []
+      state.done = false
+      gridEl.innerHTML = skeletonCards(12)
+    }
+    updateSub()
+    renderMore()
+    try {
+      const extra = { ...(state.filter ? { genre: state.filter } : {}), skip: reset ? 0 : state.items.length }
+      const data = await api.getCatalog(info.addon, type, info.catalog.id, extra)
+      if (token !== renderToken) return
+      const metas = (data.metas || []).filter((m) => m && m.id)
+      const seen = new Set(state.items.map((m) => m.id))
+      const fresh = metas.filter((m) => !seen.has(m.id))
+      state.items.push(...fresh)
+      if (!metas.length || fresh.length === 0) state.done = true
+      if (metas.length < 40) state.done = true
+      state.loading = false
+      renderGrid(!reset)
+      updateSub()
+    } catch (err) {
+      if (token !== renderToken) return
+      state.loading = false
+      if (reset) {
+        gridEl.innerHTML = `<div style="grid-column:1/-1">${emptyStateHtml({
+          title: 'Erro ao carregar o catálogo',
+          text: esc(err.message || 'Tente novamente em instantes.'),
+          action: '<button class="btn btn-primary btn-sm" id="catalogRetryBtn">Tentar novamente</button>'
+        })}</div>`
+        const retry = $('#catalogRetryBtn', gridEl)
+        if (retry) retry.addEventListener('click', () => loadPage(true))
+        state.done = true
+      } else {
+        state.done = true
+      }
+      updateSub()
+    }
+    if (token === renderToken) renderMore()
+  }
+
+  syncHash()
+  renderSortTabs()
+  renderFilterTabs()
+  await loadPage(true)
+}
+
+// ---------------------------------------------------------------------------
+// Busca
+// ---------------------------------------------------------------------------
+
+async function renderSearch (token, q) {
+  document.title = q ? `“${q}” — EmmanFlix` : 'Pesquisa — EmmanFlix'
+  viewEl.innerHTML = `<div class="page search-page">
+    <header class="page-head">
+      <span class="eyebrow">Pesquisa</span>
+      <h1 class="page-title">${q ? `Resultados para “${esc(q)}”` : 'O que você quer assistir?'}</h1>
+      <p class="page-sub" id="searchSub">${q ? 'Buscando em filmes e séries…' : 'Digite o nome de um filme ou série para começar.'}</p>
+      <form class="search-big" id="searchPageForm" role="search" autocomplete="off">
+        ${icons.search}
+        <input id="searchPageInput" type="search" placeholder="Buscar filmes e séries…" value="${esc(q)}" maxlength="100" aria-label="Pesquisar filmes e séries">
+        <button class="btn btn-primary btn-sm" type="submit">Buscar</button>
+      </form>
+    </header>
+    <div class="tabs" id="searchTabs"></div>
+    <div class="grid" id="searchGrid">${q ? skeletonCards(12) : ''}</div>
+  </div>`
+
+  const pageForm = $('#searchPageForm', viewEl)
+  const pageInput = $('#searchPageInput', viewEl)
+  pageForm?.addEventListener('submit', (event) => {
+    event.preventDefault()
+    const value = pageInput.value.trim()
+    if (!value) { pageInput.focus(); return }
+    const target = `#/search?q=${encodeURIComponent(value)}`
+    if (location.hash === target) renderRoute()
+    else location.hash = target
+  })
+
+  if (!q) {
+    $('#searchGrid', viewEl).innerHTML = `<div style="grid-column:1/-1">${emptyStateHtml({
+      icon: icons.search,
+      title: 'Comece sua busca',
+      text: 'Use a barra acima ou a pesquisa do topo para encontrar filmes e séries pelo nome.',
+      action: '<div class="empty-actions"><a class="btn btn-glass btn-sm" href="#/movies">Explorar filmes</a><a class="btn btn-glass btn-sm" href="#/series">Explorar séries</a></div>'
+    })}</div>`
+    return
+  }
+
+  const subEl = $('#searchSub', viewEl)
+  const tabsEl = $('#searchTabs', viewEl)
+  const gridEl = $('#searchGrid', viewEl)
+  let results = []
+  let activeTab = 'all'
+
+  function renderResults () {
+    const counts = {
+      all: results.length,
+      movie: results.filter((m) => m.type === 'movie').length,
+      series: results.filter((m) => m.type === 'series').length
+    }
+    tabsEl.innerHTML = [['all', 'Todos'], ['movie', 'Filmes'], ['series', 'Séries']]
+      .map(([key, label]) => `<button class="tab ${activeTab === key ? 'active' : ''}" data-tab="${key}">${label} <span class="tab-count">${counts[key]}</span></button>`).join('')
+    tabsEl.querySelectorAll('.tab').forEach((btn) => btn.addEventListener('click', () => {
+      activeTab = btn.dataset.tab
+      renderResults()
+    }))
+    const shown = results.filter((m) => activeTab === 'all' || m.type === activeTab)
+    if (!shown.length) {
+      gridEl.innerHTML = `<div style="grid-column:1/-1">${emptyStateHtml({
+        icon: icons.search,
+        title: 'Nada encontrado por aqui',
+        text: `Nenhum resultado para “${esc(q)}” neste filtro. Tente outro título, sem acentos ou em inglês.`,
+        action: '<a class="btn btn-glass btn-sm" href="#/movies">Explorar filmes</a>'
+      })}</div>`
+      return
+    }
+    gridEl.innerHTML = shown.map((m) => cardHtml(m, m.type === 'series' ? 'series' : 'movie')).join('')
+  }
+
+  try {
+    const data = await api.search(q)
+    if (token !== renderToken) return
+    results = (data.results || []).filter((m) => m && m.id && (m.type === 'movie' || m.type === 'series'))
+    subEl.innerHTML = results.length
+      ? `<b>${results.length}</b> ${results.length === 1 ? 'título encontrado' : 'títulos encontrados'} para <b>“${esc(q)}”</b>.`
+      : `Nenhum resultado para <b>“${esc(q)}”</b>.`
+    if (!results.length) {
+      tabsEl.innerHTML = ''
+      gridEl.innerHTML = `<div style="grid-column:1/-1">${emptyStateHtml({
+        icon: icons.search,
+        title: 'Nada encontrado por aqui',
+        text: `Não encontramos “${esc(q)}”. Verifique a grafia ou tente o nome original em inglês.`,
+        action: '<div class="empty-actions"><a class="btn btn-glass btn-sm" href="#/movies">Explorar filmes</a><a class="btn btn-glass btn-sm" href="#/series">Explorar séries</a></div>'
+      })}</div>`
+      return
+    }
+    renderResults()
+  } catch (err) {
+    if (token !== renderToken) return
+    subEl.textContent = 'A busca falhou.'
+    tabsEl.innerHTML = ''
+    gridEl.innerHTML = `<div style="grid-column:1/-1">${emptyStateHtml({
+      title: 'Não foi possível buscar agora',
+      text: esc(err.message || 'Erro na busca'),
+      action: '<button class="btn btn-primary btn-sm" id="searchRetryBtn">Tentar novamente</button>'
+    })}</div>`
+    const retry = $('#searchRetryBtn', gridEl)
+    if (retry) retry.addEventListener('click', () => renderRoute())
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Biblioteca (Minha Lista + Continuar assistindo)
+// ---------------------------------------------------------------------------
+
+function openContinueFromEntry (entry) {
+  const media = { type: entry.type, id: entry.id, name: entry.name, poster: entry.poster || '', background: entry.background || '' }
+  const episode = entry.type === 'series' && entry.season !== null && entry.season !== undefined && entry.episodeId
+    ? { id: entry.episodeId, season: Number(entry.season), episode: Number(entry.episode), title: entry.episodeTitle || '' }
+    : null
+  openStreamPicker({ media, episode, season: episode ? episode.season : null })
+}
+
+async function renderLibrary (token) {
+  document.title = 'Minha Lista — EmmanFlix'
+  const cont = store.continueWatching()
+  const list = store.getList()
+  const notices = []
+  if (!boot?.ffmpeg?.available) {
+    notices.push('<div class="notice"><b>ffmpeg não encontrado.</b> Apenas arquivos MP4/WebM tocam diretamente. Rode <code>npm install</code> para baixar o ffmpeg embutido ou instale o ffmpeg no sistema e reinicie o servidor.</div>')
+  }
+  const contHtml = cont.length ? `<div class="lib-list">${cont.map((e, i) => {
+    const pct = Math.max(2, Math.min(98, Math.round((e.currentTime / e.duration) * 100)))
+    const epCode = e.type === 'series' && e.season !== null && e.season !== undefined ? `T${pad2(e.season)} E${pad2(e.episode)}` : ''
+    const epTitle = e.type === 'series' && e.episodeTitle ? e.episodeTitle : ''
+    const poster = posterUrl(e.poster, 'medium')
+    const metaLine = [epCode, epTitle].filter(Boolean).join(' · ')
+    return `<div class="lib-item">
+      <div class="lib-thumb" data-lib-open="${i}" role="button" tabindex="0" aria-label="Continuar ${esc(e.name)}">
+        ${poster ? `<img loading="lazy" src="${esc(poster)}" alt="" onerror="this.style.display='none'">` : ''}
+        <span class="lib-play">${icons.play}</span>
+      </div>
+      <div class="lib-info" data-lib-open="${i}" role="button" tabindex="0">
+        <span class="lib-eyebrow">${e.type === 'series' ? 'Série' : 'Filme'}${metaLine ? ` · ${esc(metaLine)}` : ''}</span>
+        <h4>${esc(e.name)}</h4>
+        <p>${esc(fmtTime(e.currentTime))} de ${esc(fmtTime(e.duration))} · ${pct}% assistido</p>
+        <div class="lib-bar"><span style="width:${pct}%"></span></div>
+      </div>
+      <div class="lib-actions">
+        <button class="btn btn-sm btn-primary" data-lib-open="${i}">${icons.play} Assistir</button>
+        <button class="btn btn-sm btn-quiet" data-lib-remove="${esc(e.key)}" title="Remover do histórico" aria-label="Remover ${esc(e.name)} do histórico">${icons.trash}<span>Remover</span></button>
+      </div>
+    </div>`
+  }).join('')}</div>` : emptyStateHtml({
+    icon: icons.clock,
+    title: 'Nada em andamento',
+    text: 'Quando você começar a assistir a um filme ou episódio, ele aparece aqui para continuar de onde parou.'
+  })
+
+  const listHtml = list.length
+    ? `<div class="grid">${list.map((item) => cardHtml(item, item.type)).join('')}</div>`
+    : emptyStateHtml({
+      icon: icons.star,
+      title: 'Sua lista está vazia',
+      text: 'Toque no + de qualquer título para salvá-lo aqui. Seus favoritos ficam guardados neste navegador.',
+      action: '<div class="empty-actions"><a class="btn btn-primary btn-sm" href="#/movies">Explorar filmes</a><a class="btn btn-glass btn-sm" href="#/series">Explorar séries</a></div>'
+    })
+
+  viewEl.innerHTML = `<div class="page library-page">
+    <header class="page-head">
+      <span class="eyebrow">Sua coleção</span>
+      <h1 class="page-title">Minha Lista</h1>
+      <p class="page-sub">${list.length} ${list.length === 1 ? 'título salvo' : 'títulos salvos'} · ${cont.length} em andamento · tudo guardado apenas neste navegador.</p>
+    </header>
+    ${notices.join('')}
+    <section class="lib-section">
+      <div class="section-head section-head-inline">
+        <div class="section-title-wrap"><h2>Continuar assistindo</h2><span class="hint">${cont.length} ${cont.length === 1 ? 'título' : 'títulos'}</span></div>
+      </div>
+      ${contHtml}
+    </section>
+    <section class="lib-section">
+      <div class="section-head section-head-inline">
+        <div class="section-title-wrap"><h2>Salvos</h2><span class="hint">${list.length} ${list.length === 1 ? 'título' : 'títulos'}</span></div>
+      </div>
+      ${listHtml}
+    </section>
+  </div>`
+
+  viewEl.querySelectorAll('[data-lib-open]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const entry = cont[Number(el.dataset.libOpen)]
+      if (entry) openContinueFromEntry(entry)
+    })
+    el.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        el.click()
+      }
+    })
+  })
+  viewEl.querySelectorAll('[data-lib-remove]').forEach((el) => el.addEventListener('click', () => {
+    store.removeProgress(el.dataset.libRemove)
+    if (token !== renderToken) return
+    renderRoute({ keepScroll: true })
+  }))
+}
+
+function renderNotFound () {
+  document.title = 'Página não encontrada — EmmanFlix'
+  viewEl.innerHTML = `<div class="page">${emptyStateHtml({
+    icon: icons.compass,
+    title: 'Página não encontrada',
+    text: 'O endereço que você tentou abrir não existe no EmmanFlix.',
+    action: '<a class="btn btn-primary" href="#/">Voltar ao início</a>'
+  })}</div>`
+}
+
+function renderError (err) {
+  viewEl.innerHTML = `<div class="page"><div class="error-box"><h3>Algo deu errado</h3><p>${esc(err?.message || 'Erro inesperado')}</p><div style="margin-top:16px"><button class="btn btn-primary" onclick="location.reload()">Recarregar</button></div></div></div>`
+}
+
+// ---------------------------------------------------------------------------
+// Eventos globais
+// ---------------------------------------------------------------------------
+
+function onDocumentClick (event) {
+  const fav = event.target.closest('[data-fav]')
+  if (fav) {
+    event.preventDefault()
+    event.stopPropagation()
+    const item = {
+      type: fav.dataset.type,
+      id: fav.dataset.id,
+      name: fav.dataset.name,
+      poster: fav.dataset.poster || '',
+      background: fav.dataset.background || ''
+    }
+    const added = store.toggleList(item)
+    $$('[data-fav]').forEach((btn) => {
+      if (btn.dataset.type !== item.type || btn.dataset.id !== item.id) return
+      btn.classList.toggle('on', added)
+      btn.setAttribute('aria-pressed', String(added))
+      btn.title = added ? 'Remover da Minha Lista' : 'Minha Lista'
+      if (btn.dataset.favIcon) btn.setAttribute('aria-label', added ? 'Remover da Minha Lista' : 'Adicionar à Minha Lista')
+      if (btn.classList.contains('card-fav') || btn.dataset.favIcon) btn.innerHTML = added ? icons.check : icons.plus
+      if (btn.dataset.favLabel && !btn.dataset.favIcon) {
+        const span = btn.querySelector('span')
+        if (span) span.textContent = added ? (btn.dataset.favOn || 'Na lista') : btn.dataset.favLabel
+      }
+    })
+    toast(added ? `“${item.name}” adicionado à Minha Lista` : `“${item.name}” removido da Minha Lista`, added ? 'ok' : '')
+    if (currentRoute.name === 'library') renderRoute({ keepScroll: true })
+    return
+  }
+
+  const cont = event.target.closest('.card[data-continue]')
+  if (cont) {
+    event.preventDefault()
+    openContinueFromEntry({
+      type: cont.dataset.type,
+      id: cont.dataset.id,
+      name: cont.dataset.name,
+      poster: cont.dataset.poster,
+      background: cont.dataset.background,
+      season: cont.dataset.season === '' ? null : Number(cont.dataset.season),
+      episode: cont.dataset.episode === '' ? null : Number(cont.dataset.episode),
+      episodeId: cont.dataset.episodeId,
+      episodeTitle: cont.dataset.episodeTitle
+    })
+    return
+  }
+
+  const card = event.target.closest('.card[data-href]')
+  if (card) {
+    location.hash = card.dataset.href
+  }
+}
+
+function onDocumentKeyDown (event) {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  const active = document.activeElement
+  if (!active || !active.classList) return
+  if (active.classList.contains('card') && (active.dataset.href || active.dataset.continue)) {
+    event.preventDefault()
+    active.click()
+  }
+}
+
+function bindGlobalEvents () {
+  document.addEventListener('click', onDocumentClick)
+  document.addEventListener('keydown', onDocumentKeyDown)
+
+  searchForm.addEventListener('submit', (event) => {
+    event.preventDefault()
+    const q = searchInput.value.trim()
+    if (!q) return
+    const target = `#/search?q=${encodeURIComponent(q)}`
+    if (location.hash === target) renderRoute()
+    else location.hash = target
+  })
+
+  // Busca instantânea: atualiza após o usuário parar de digitar.
+  const liveSearch = debounce(() => {
+    const q = searchInput.value.trim()
+    if (q.length < 3) return
+    if (!location.hash.startsWith('#/search')) return
+    const target = `#/search?q=${encodeURIComponent(q)}`
+    if (location.hash !== target) location.hash = target
+  }, 450)
+  searchInput.addEventListener('input', liveSearch)
+
+  window.addEventListener('hashchange', () => renderRoute())
+  window.addEventListener('scroll', () => {
+    headerEl.classList.toggle('scrolled', window.scrollY > 24)
+  }, { passive: true })
+
+  window.addEventListener('cl:player-closed', () => {
+    if (!boot || routeRendering) return
+    headerEl.classList.toggle('scrolled', window.scrollY > 24)
+    if (currentRoute.name === 'home' || currentRoute.name === 'library' || currentRoute.name === 'detail') {
+      renderRoute({ keepScroll: true })
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Inicialização
+// ---------------------------------------------------------------------------
+
+async function init () {
+  bindGlobalEvents()
+  try {
+    boot = await api.getManifests()
+  } catch (err) {
+    viewEl.innerHTML = `<div class="page"><div class="error-box"><h3>Servidor indisponível</h3><p>Não foi possível falar com o servidor do EmmanFlix (${esc(err.message)}). Verifique se <code>npm start</code> está rodando e recarregue a página.</p><div style="margin-top:16px"><button class="btn btn-primary" onclick="location.reload()">Tentar novamente</button></div></div></div>`
+    return
+  }
+  document.documentElement.dataset.ffmpeg = boot?.ffmpeg?.available ? '1' : '0'
+  metaAddons = boot.addons.filter((a) => supports(a.manifest, 'catalog') || supports(a.manifest, 'meta'))
+  await renderRoute()
+}
+
+init()
