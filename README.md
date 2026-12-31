@@ -22,8 +22,8 @@ O servidor já sobe em `0.0.0.0:3000` (configurado em `config.json`), então cel
 
 O EmmanFlix também tem app nativo para Android (WebView em tela cheia com o player próprio, fullscreen imersivo, botão Voltar integrado e tela de configuração do servidor):
 
-- **APK pronto:** `Desktop\EmmanFlix.apk` (cópias em `android\EmmanFlix.apk` e `EmmanFlix.apk`)
-- **Compartilhar com amigos:** mande o APK; ele já vem apontando para **https://emmanflix.onrender.com** (EmmanFlix hospedado no Render, funciona com o seu PC desligado). Amigos sem Android podem usar a mesma URL no navegador.
+- **APK pronto:** `Desktop\EmmanFlix.apk` (cópias em `android\EmmanFlix.apk` e `EmmanFlix.apk`) — versão `1.2.0` com **motor de torrent nativo (método 2)**: o celular baixa o vídeo direto dos peers pelo app e reproduz por um servidor local em `127.0.0.1`, sem o vídeo passar pelo Render (a hospedagem só entrega catálogo e API, então os 5 GB/mês de saída duram muito mais). O arquivo baixado fica em pasta privada do app e é apagado ao fechar o player; em segundo plano o torrent pausa; upload limitado a 64 KB/s; só o arquivo escolhido é baixado, com janela de 96 MB à frente no Wi-Fi (48 MB em dados móveis). Em navegador/PC nada muda: continua usando o WebTorrent do servidor. Detalhes em [`android/README.md`](android/README.md).
+- **Compartilhar com amigos:** mande o APK; ele já vem apontando para **https://emmanflix.onrender.com** (EmmanFlix hospedado no Render, funciona com o seu PC desligado). Amigos sem Android podem usar a mesma URL no navegador (nesse caso o vídeo ainda passa pelo Render).
 - **Atualizar a URL no APK** (se um dia mudar de servidor): `powershell -NoProfile -ExecutionPolicy Bypass -File android\build-apk.ps1 -ServerUrl "https://..."` — o mesmo script também atualiza `tools\atualizar-url.ps1` para a URL do túnel local.
 - **Recompilar:** `cd android; powershell -NoProfile -ExecutionPolicy Bypass -File build-apk.ps1 -ServerUrl https://...` (usa o JDK 17 e o Android SDK portáteis em `android\.toolchain`, sem Gradle/Android Studio).
 - Detalhes, estrutura e solução de problemas: [`android/README.md`](android/README.md).
@@ -115,6 +115,7 @@ Se o `config.json` tiver o Torrentio antigo (`https://torrentio.strem.fun/manife
   - `public/js/player.js` — player e controles próprios.
   - `public/js/api.js` — cliente da API, armazenamento local e ícones.
 - `data/` — caches (`translations.json`, `certifications.json`) e logs (`server.out.log`/`server.err.log` quando iniciado em segundo plano).
+- `android/` — app Android: `MainActivity` (WebView), `TorrentEngine` (libtorrent4j), `LocalStreamServer` (HTTP em `127.0.0.1` com Range) e `NativeBridge` (`window.EmmanNative`); o player web (`public/js/api.js` e `player.js`) detecta a ponte e passa a usar o torrent do celular automaticamente.
 
 ## Solução de problemas
 

@@ -55,7 +55,56 @@ async function getJson (url, options = {}) {
   return data
 }
 
+// ---------------------------------------------------------------------------
+// Motor de torrent nativo do app Android (método 2)
+// No celular, o app expõe window.EmmanNative; quando presente, o torrent é
+// baixado e servido direto no aparelho (127.0.0.1), sem passar pelo servidor.
+// ---------------------------------------------------------------------------
+
+let nativeChecked = false
+let nativeInfo = null
+
+function nativeEngine () {
+  if (!nativeChecked) {
+    nativeChecked = true
+    try {
+      const nb = typeof window !== 'undefined' ? window.EmmanNative : null
+      if (nb && typeof nb.version === 'function' && nb.version() === 'native-torrent-1') {
+        nativeInfo = { nb, cfg: {} }
+      }
+    } catch { nativeInfo = null }
+  }
+  return nativeInfo
+}
+
+export function isNativeTorrent () { return Boolean(nativeEngine()) }
+
+export function nativeTorrentConfig () {
+  const ne = nativeEngine()
+  if (!ne) return null
+  try { ne.cfg = JSON.parse(ne.nb.config()) } catch { /* mantém a última config */ }
+  return ne.cfg
+}
+
+function nativeStreamBase (infoHash) {
+  const ne = nativeEngine()
+  if (!ne) return ''
+  try { return String(ne.nb.streamBase(String(infoHash)) || '') } catch { return '' }
+}
+
 export const api = {
+  isNativeTorrent,
+  nativeConfig: nativeTorrentConfig,
+  torrentStreamUrl (infoHash, fileIdx, query = '') {
+    const base = nativeStreamBase(infoHash)
+    if (base) return `${base}/stream/${fileIdx}${query}`
+    return `/api/torrent/${infoHash}/stream/${fileIdx}${query}`
+  },
+  torrentSubsUrl (infoHash, fileIdx) {
+    const base = nativeStreamBase(infoHash)
+    if (base) return `${base}/subs/${fileIdx}.vtt`
+    return `/api/torrent/${infoHash}/subs/${fileIdx}.vtt`
+  },
   getManifests: () => getJson('/api/manifests'),
   getCatalog (addon, type, id, extra = {}) {
     const parts = []
@@ -69,9 +118,43 @@ export const api = {
   getMeta: (type, id, addon) => getJson(`/api/meta?${new URLSearchParams({ type, id, ...(addon ? { addon } : {}) })}`),
   search: (q) => getJson(`/api/search?${new URLSearchParams({ q })}`),
   getStreams: (type, id) => getJson(`/api/stream?${new URLSearchParams({ type, id })}`),
-  addTorrent: (body) => getJson('/api/torrent', { method: 'POST', body: JSON.stringify(body) }),
-  getTorrent: (infoHash) => getJson(`/api/torrent/${infoHash}`),
-  removeTorrent: (infoHash) => getJson(`/api/torrent/${infoHash}`, { method: 'DELETE' }),
+  addTorrent (body) {
+    const ne = nativeEngine()
+    if (ne) {
+      try {
+        return Promise.resolve(JSON.parse(ne.nb.addTorrent(JSON.stringify(body || {}))))
+      } catch (err) {
+        return Promise.reject(new Error(err?.message || 'Não foi possível iniciar o torrent no celular.'))
+      }
+    }
+    return getJson('/api/torrent', { method: 'POST', body: JSON.stringify(body) })
+  },
+  getTorrent (infoHash) {
+    const ne = nativeEngine()
+    if (ne) {
+      try {
+        const status = JSON.parse(ne.nb.torrentStatus(String(infoHash)))
+        if (status && status.missing) {
+          const err = new Error('Torrent não encontrado')
+          err.status = 404
+          throw err
+        }
+        return Promise.resolve(status)
+      } catch (err) {
+        if (err instanceof Error && err.status) return Promise.reject(err)
+        return Promise.reject(new Error(err?.message || 'Falha ao consultar o torrent no celular.'))
+      }
+    }
+    return getJson(`/api/torrent/${infoHash}`)
+  },
+  removeTorrent (infoHash) {
+    const ne = nativeEngine()
+    if (ne) {
+      try { ne.nb.removeTorrent(String(infoHash)) } catch { /* ignora */ }
+      return Promise.resolve({ ok: true })
+    }
+    return getJson(`/api/torrent/${infoHash}`, { method: 'DELETE' })
+  },
   translate: (texts) => getJson('/api/translate', { method: 'POST', body: JSON.stringify({ texts }) }),
   getCertification: (imdb) => getJson(`/api/certification?${new URLSearchParams({ imdb })}`)
 }

@@ -1,19 +1,44 @@
 # EmmanFlix para Android
 
-Aplicativo nativo (WebView) que abre o EmmanFlix em tela cheia, com a interface e o player próprios do EmmanFlix — nada de navegador com barra de endereço. Funciona de qualquer lugar pela **URL pública** (túnel https do Cloudflare) ou, na mesma rede Wi-Fi, pelo IP local do PC.
+Aplicativo nativo (WebView) que abre o EmmanFlix em tela cheia, com a interface e o player próprios do EmmanFlix — nada de navegador com barra de endereço. Funciona de qualquer lugar pela **URL pública** (Cloudflare ou Render) ou, na mesma rede Wi-Fi, pelo IP local do PC. Desde a **1.2.0** o app tem **motor de torrent embutido (método 2)**: o celular baixa o vídeo direto dos peers e reproduz localmente, sem o vídeo passar pela hospedagem.
 
 - **APK pronto:** `EmmanFlix.apk` (também em `C:\Users\emmanuel\Desktop\EmmanFlix.apk` e `C:\Users\emmanuel\cinelivre\EmmanFlix.apk`)
-- **Pacote:** `com.emmanflix.app` · versão `1.1.0` (versionCode 2)
-- **Requisitos:** Android 7.0+ (API 24); o PC precisa estar ligado, com internet e com o EmmanFlix rodando
+- **Pacote:** `com.emmanflix.app` · versão `1.2.0` (versionCode 3)
+- **Requisitos:** Android 7.0+ (API 24), aparelho com ARM (arm64-v8a ou armeabi-v7a — praticamente todos os celulares; emuladores x86_64 não têm o `.so` incluído)
 - **Endereço padrão embutido no app:** atualmente **https://emmanflix.onrender.com** (Render). Para trocar, compile com `build-apk.ps1 -ServerUrl https://...`; para voltar ao túnel local do PC, use `tools\atualizar-url.ps1` (lê `data\public-url.txt`).
 - **Assinatura:** chave própria em `keystore/emmanflix.keystore` (PKCS12, alias `emmanflix`, senha `emmanflix`) — guarde-a para publicar atualizações
 
+> **Importante:** o método 2 depende da página web atualizada (em `public/js/api.js` e `public/js/player.js`) servida pelo Render. Se o Render ainda estiver com a versão antiga dos arquivos, o app continua funcionando pelo motor do servidor (WebTorrent), sem o download no celular.
+
+## Método 2 — torrent no próprio celular
+
+Quando o player escolhe uma fonte torrent, em vez de pedir `/api/torrent` ao servidor:
+
+1. A página detecta `window.EmmanNative` (ponte injetada pelo app, versão `native-torrent-1`) e chama `addTorrent` / `torrentStatus` / `removeTorrent` no motor nativo.
+2. O `TorrentEngine` (libtorrent4j 2.1.0-39) inicia o magnet com os mesmos trackers do servidor, recebe os metadados, escolhe o arquivo (índice pedido pelo addon ou o maior vídeo) e marca **todos os outros arquivos como ignorados** — só o vídeo escolhido (e legendas `.srt`/`.vtt`, quando pedidas) é baixado.
+3. O download é **sequencial com janela limitada**: as peças vão da posição atual até ~**96 MB à frente no Wi-Fi** (48 MB em dados móveis), no máximo 160 peças. Ao pausar o vídeo, o celular para de baixar ao encher a janela; ao fechar o player, o torrent é removido e a pasta é apagada.
+4. O `LocalStreamServer` sobe em `127.0.0.1:<porta aleatória>` e entrega `/torrent/<hash>/stream/<idx>` com `Range` (206), lendo as peças do disco — com barreira `flushCache()` + alerta `CACHE_FLUSHED` para o arquivo já estar gravado — e `/torrent/<hash>/subs/<idx>.vtt` (converte SRT para WebVTT na hora).
+5. O player web usa `http://127.0.0.1:...` como `src` do `<video>` (o WebView tem `MIXED_CONTENT_ALWAYS_ALLOW` e `usesCleartextTraffic`). O vídeo inteiro vai do peer → celular → player, sem subir para o Render.
+
+### Consumo no celular e o que o app faz para reduzir
+
+- **Dados móveis:** baixa o tamanho do arquivo escolhido (só o vídeo, ~1–2 GB por filme em 1080p) + até ~48 MB de buffer à frente; upload limitado a **64 KB/s** (só enquanto o player está aberto). Em dados móveis o player avisa “Você está usando dados móveis… use Wi-Fi para economizar dados”. Em segundo plano (app minimizado/tela bloqueada) a sessão é **pausada** e não consome rede.
+- **Armazenamento:** os arquivos ficam em `Android/data/com.emmanflix.app/files/torrents/<hash>/` (pasta privada do app, sem permissão extra). O arquivo é **apagado ao fechar o player** e sobras são limpas ao abrir o app. O app recusa fontes maiores que o espaço livre (com 48 MB de folga) e avisa na tela. Enquanto assiste, o download para na borda da janela; o arquivo cresce só até onde você assistiu.
+- **Bateria / calor:** libtorrent é C++ nativo (bem mais leve que WebTorrent em JS); o celular usa decodificação de vídeo por hardware do WebView; sem transcodificação/ffmpeg no aparelho; a sessão pausa em segundo plano; só um torrent ativo por vez na prática (limites: 2 downloads, 80 conexões).
+- **Memória:** cache de peças lidas limitado a 24 MB, sessão do libtorrent enxuta.
+
+### Limitações
+
+- **Sem ffmpeg no celular:** o arquivo é reproduzido como está. MP4/M4V/WebM/MOV/OGV (H.264/AAC etc.) são o caminho garantido; MKV com H.264/AAC costuma funcionar no WebView, mas HEVC/Dolby Vision/AV1 e contêineres exóticos podem falhar (“Erro ao reproduzir” — escolha uma fonte MP4/H.264).
+- Se o motor nativo não subir (aparelho sem ABI compatível, falha inesperada), a ponte não é exposta e o player volta sozinho ao WebTorrent do servidor.
+- A interface (catálogo, addons, API) continua vindo do servidor configurado; o método 2 só muda o caminho do vídeo do torrent.
+
 ## Como compartilhar com os amigos
 
-1. Deixe o servidor + túnel rodando (o supervisor cuida disso; veja abaixo).
+1. Deixe o servidor + túnel rodando (o supervisor cuida disso; veja abaixo) ou use o Render.
 2. Envie o `EmmanFlix.apk` (Desktop) por WhatsApp/Drive/link. Seus amigos instalam autorizando "apps de fontes desconhecidas".
 3. Ao abrir, o app conecta sozinho na URL pública atual e já mostra o EmmanFlix.
-4. Amigos com iPhone/PC podem usar a mesma URL pública no navegador.
+4. Amigos com iPhone/PC podem usar a mesma URL pública no navegador (nesse caso o vídeo ainda passa pelo servidor).
 
 ### Se a URL pública mudar
 
@@ -37,19 +62,26 @@ Isso lê a URL atual, grava em `default_server` (`strings.xml`), recompila e ass
 - Botão Voltar do Android: sai da tela cheia do player, fecha o painel de configuração, volta no histórico do WebView ou, com dois toques, sai do app.
 - Tela **Conectar ao servidor** embutida (visual EmmanFlix): aparece sozinha se o servidor não responder, com endereço atual, campo editável, **Conectar**, **Tentar novamente** e instruções. Aceita URL pública (`https://...`) ou local (`http://192.168.1.108:3000`).
 - Armazenamento local (localStorage) habilitado para Minha Lista, continuar assistindo, volume e preferências; reprodução de mídia liberada sem gesto extra.
+- **Motor de torrent nativo (método 2):** libtorrent4j + servidor HTTP local em `127.0.0.1` + ponte `window.EmmanNative` (detalhes acima). Ciclo de vida: pausa em segundo plano, remove e apaga os arquivos ao fechar o player, limpa tudo ao recarregar a página/sair e ao abrir o app.
 
 ## Estrutura
 
 ```
 android/
   app/src/main/AndroidManifest.xml
-  app/src/main/java/com/emmanflix/app/MainActivity.java
-  app/src/main/res/...            layout, textos pt-BR (default_server), cores, ícone adaptativo + PNGs
-  make-icons.ps1                  gera os PNGs do ícone (mipmap-*)
-  build-apk.ps1                   compila e assina o APK sem Gradle; aceita -ServerUrl https://...
-  .toolchain/                     JDK 17 + Android SDK (cmdline-tools, android-34, build-tools 34.0.0)
-  keystore/                       chave de assinatura
-  build/                          artefatos intermediários
+  app/src/main/java/com/emmanflix/app/
+    MainActivity.java        WebView, fullscreen, tela do servidor, ciclo de vida do motor
+    TorrentEngine.java       libtorrent4j: sessão, magnet, seleção de arquivo, janela, flush, status
+    TorrentJob.java          estado de cada torrent ativo (metadados, janela, cache de peças)
+    LocalStreamServer.java   HTTP em 127.0.0.1 (Range 206, legendas SRT→VTT, CORS, /health)
+    NativeBridge.java        @JavascriptInterface -> window.EmmanNative (native-torrent-1)
+  app/src/main/res/...       layout, textos pt-BR (default_server), cores, ícone adaptativo + PNGs
+  fetch-torrent-libs.ps1     baixa os .so do libtorrent4j e recompila as classes Java da mesma versão
+  make-icons.ps1             gera os PNGs do ícone (mipmap-*)
+  build-apk.ps1              compila e assina o APK sem Gradle; aceita -ServerUrl https://...
+  .toolchain/                JDK 17 + Android SDK 34 (aapt2, d8, apksigner, zipalign) + libs/ do libtorrent4j
+  keystore/                  chave de assinatura
+  build/                     artefatos intermediários
 ```
 
 ## Recompilar
@@ -61,17 +93,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build-apk.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File build-apk.ps1 -ServerUrl https://xxxx.trycloudflare.com
 ```
 
-O script usa o JDK e o Android SDK portáteis de `.toolchain/` (não precisa de Android Studio nem Gradle), gera `android\EmmanFlix.apk` e copia para `cinelivre\EmmanFlix.apk` e `Desktop\EmmanFlix.apk`.
+O script usa o JDK e o Android SDK portáteis de `.toolchain/` (não precisa de Android Studio nem Gradle). Na primeira compilação ele chama `fetch-torrent-libs.ps1`, que baixa do Maven Central os `.so` do libtorrent4j (arm64-v8a e armeabi-v7a, ~11 MB) e as fontes da tag `v2.1.0-39` para compilar as classes Java em `.toolchain\libs\libtorrent4j-classes-2.1.0-39.jar`. (O JAR oficial de classes do Maven faz o `d8` do build-tools 34 quebrar com `NullPointerException`; recompilar das fontes da mesma tag gera o mesmo código e dexar funciona.)
+
+O APK final fica em `android\EmmanFlix.apk` (~12 MB, `classes.dex` com o app + libtorrent4j + `lib/arm64-v8a/libtorrent4j.so` + `lib/armeabi-v7a/libtorrent4j.so`) e é copiado para `cinelivre\EmmanFlix.apk` e `Desktop\EmmanFlix.apk`.
 
 ## Solução de problemas
 
-- **App mostra "Não foi possível conectar":** o PC precisa estar ligado, com internet e com o EmmanFlix rodando; confira com `powershell -File tools\status.ps1`. Se a URL mudou, use `tools\atualizar-url.ps1` ou cole a nova URL na tela do app.
+- **App mostra "Não foi possível conectar":** o PC precisa estar ligado, com internet e com o EmmanFlix rodando; confira com `powershell -File tools\status.ps1`. Se a URL mudou, use `tools\atualizar-url.ps1` ou cole a nova URL na tela do app. (Com o Render, verifique https://emmanflix.onrender.com/api/health.)
 - **Na mesma rede Wi-Fi:** dá para usar `http://192.168.1.108:3000` no app; para isso libere a porta 3000 no firewall (exige administrador):
   `New-NetFirewallRule -DisplayName "EmmanFlix (Node.js)" -Direction Inbound -Protocol TCP -LocalPort 3000 -Action Allow -Profile Private`
-- **Vídeo não inicia:** use o player próprio do EmmanFlix; prefira fontes MP4/H.264 720p/1080p. O tráfego passa pelo túnel Cloudflare (criptografado), então a velocidade de reprodução depende também da sua internet de upload.
+- **Vídeo não inicia no celular (método 2):** prefira fontes MP4/H.264 720p/1080p com seeds; o app não transcodifica no aparelho. Em “Escolher outra fonte”, fontes em MKV/HEVC podem falhar.
+- **"Espaço insuficiente no celular":** o app precisa do tamanho do arquivo + 48 MB livres para evitar encher o armazenamento; libere espaço ou escolha fonte menor/720p.
+- **Quer conferir se o motor nativo está ativo:** no player, a linha de estatísticas mostra “X baixado” (em vez de “X no buffer”) e “Motor torrent do celular” no texto de conexão. Sem a ponte (ou no navegador), o player usa o WebTorrent do servidor como antes.
+- **Vídeo não inicia no navegador/PC:** prefira fontes MP4/H.264 720p/1080p; no servidor o tráfego passa pelo túnel/Render, então a velocidade depende também da saída da hospedagem.
 
 ## Notas técnicas
 
-- `minSdkVersion 24`, `targetSdkVersion 34`, compilado com Java 8 target contra `android-34`.
-- Sem dependências externas: só o `android.jar` da plataforma e as classes do WebView.
-- `.toolchain/` ocupa ~681 MB e pode ser apagado depois de compilar; o APK não depende dele em tempo de execução.
+- `minSdkVersion 24`, `targetSdkVersion 34`, compilado com Java 8 target contra `android-34`; `android:extractNativeLibs="true"`.
+- Dependência única: **libtorrent4j 2.1.0-39** (MIT, https://github.com/aldenml/libtorrent4j) — classes Java/SWIG recompiladas da tag + `.so` oficiais de `arm64-v8a` e `armeabi-v7a` do Maven Central. Sem Gradle, sem AndroidX, sem outras dependências.
+- Threads do motor: worker único (libtorrent/remoção/limpeza), ticker de 400 ms (handle/metadados/órfãos), pool do servidor local (conexões HTTP), thread de alertas do próprio SessionManager. Alertas assinados: `CACHE_FLUSHED` (barreira de gravação em disco).
+- `torrents/` fica em `getExternalFilesDir(null)` (ou `getFilesDir()` como reserva), sem permissão de armazenamento.
+- `.toolchain/` ocupa ~681 MB (+ ~30 MB de `libs/` do libtorrent4j) e pode ser apagado depois de compilar; o APK não depende dele em tempo de execução.

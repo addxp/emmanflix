@@ -1,0 +1,384 @@
+package com.emmanflix.app;
+
+import android.util.Log;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Servidor HTTP local (somente 127.0.0.1) que entrega ao player o arquivo do
+ * torrent com suporte a Range, além das legendas convertidas para WebVTT.
+ * O tráfego de vídeo do player fica todo dentro do aparelho; nada sobe para o
+ * servidor do EmmanFlix.
+ */
+final class LocalStreamServer {
+    private static final String TAG = "EmmanFlixStream";
+    private static final Pattern PATH = Pattern.compile("^/torrent/([a-f0-9]{40})/(stream|subs)/(\\d+)(?:\\.vtt)?$");
+    private static final int READY_TIMEOUT_MS = 20000;
+    private static final int PIECE_TIMEOUT_MS = 45000;
+
+    private static final String CORS_HEADERS =
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Access-Control-Allow-Headers: Range, Content-Type\r\n" +
+            "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n";
+
+    private final TorrentEngine engine;
+    private final ServerSocket serverSocket;
+    private final ExecutorService pool;
+    private final Thread acceptThread;
+    private volatile boolean running = true;
+
+    LocalStreamServer(TorrentEngine engine) throws IOException {
+        this.engine = engine;
+        this.serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        this.pool = Executors.newCachedThreadPool(new ThreadFactory() {
+            private final AtomicInteger seq = new AtomicInteger(1);
+
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "emman-stream-" + seq.getAndIncrement());
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        this.acceptThread = new Thread(this::acceptLoop, "emman-stream-accept");
+        this.acceptThread.setDaemon(true);
+    }
+
+    void start() {
+        acceptThread.start();
+    }
+
+    int port() {
+        return serverSocket.getLocalPort();
+    }
+
+    String baseUrl(String infoHash) {
+        return "http://127.0.0.1:" + port() + "/torrent/" + infoHash;
+    }
+
+    void stop() {
+        running = false;
+        try { serverSocket.close(); } catch (IOException ignore) { }
+        pool.shutdownNow();
+    }
+
+    private void acceptLoop() {
+        while (running) {
+            try {
+                final Socket socket = serverSocket.accept();
+                pool.execute(() -> handleConnection(socket));
+            } catch (IOException e) {
+                if (running) Log.w(TAG, "accept", e);
+            } catch (Throwable t) {
+                Log.w(TAG, "accept loop", t);
+            }
+        }
+    }
+
+    private void handleConnection(Socket socket) {
+        try {
+            socket.setSoTimeout(15000);
+            socket.setTcpNoDelay(true);
+            InputStream in = new BufferedInputStream(socket.getInputStream());
+            OutputStream out = socket.getOutputStream();
+
+            String requestLine = readLine(in, 4096);
+            if (requestLine == null) return;
+            String range = null;
+            int headerCount = 0;
+            while (headerCount++ < 80) {
+                String line = readLine(in, 8192);
+                if (line == null || line.isEmpty()) break;
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    String k = line.substring(0, colon).trim().toLowerCase(Locale.US);
+                    if ("range".equals(k)) range = line.substring(colon + 1).trim();
+                }
+            }
+
+            String[] parts = requestLine.split(" ");
+            if (parts.length < 2) {
+                sendSimple(out, 400, "Bad Request", "bad request", "text/plain; charset=utf-8");
+                return;
+            }
+            String method = parts[0].toUpperCase(Locale.US);
+            String target = parts[1];
+            int q = target.indexOf('?');
+            if (q >= 0) target = target.substring(0, q);
+            boolean isHead = "HEAD".equals(method);
+
+            if ("OPTIONS".equals(method)) {
+                String headers = "HTTP/1.1 204 No Content\r\n" +
+                        "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
+                        CORS_HEADERS +
+                        "Access-Control-Max-Age: 600\r\n" +
+                        "Content-Length: 0\r\n" +
+                        "Connection: close\r\n\r\n";
+                out.write(headers.getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+                return;
+            }
+            if (!"GET".equals(method) && !isHead) {
+                sendSimple(out, 405, "Method Not Allowed", "method not allowed", "text/plain; charset=utf-8");
+                return;
+            }
+            if ("/health".equals(target)) {
+                sendSimple(out, 200, "OK", "ok", "text/plain; charset=utf-8");
+                return;
+            }
+            Matcher m = PATH.matcher(target);
+            if (!m.matches()) {
+                sendSimple(out, 404, "Not Found", "not found", "text/plain; charset=utf-8");
+                return;
+            }
+            String hash = m.group(1);
+            String kind = m.group(2);
+            int idx;
+            try {
+                idx = Integer.parseInt(m.group(3));
+            } catch (NumberFormatException e) {
+                idx = -1;
+            }
+            TorrentJob job = engine.getJob(hash);
+            if (job == null) {
+                sendSimple(out, 404, "Not Found", "torrent not found", "text/plain; charset=utf-8");
+                return;
+            }
+            if ("subs".equals(kind)) handleSubs(out, job, idx, isHead);
+            else handleStream(out, job, idx, range, isHead);
+        } catch (Throwable t) {
+            // cliente fechou a conexão ou timeout: normal durante o streaming
+            Log.d(TAG, "conexão encerrada: " + t.getMessage());
+        } finally {
+            try { socket.close(); } catch (IOException ignore) { }
+        }
+    }
+
+    private void handleStream(OutputStream out, TorrentJob job, int fileIdx, String rangeHeader, boolean isHead)
+            throws IOException {
+        if (!engine.awaitReady(job, READY_TIMEOUT_MS)) {
+            sendSimple(out, 503, "Service Unavailable", "torrent not ready", "text/plain; charset=utf-8");
+            return;
+        }
+        if (fileIdx != job.selectedIdx) {
+            sendSimple(out, 404, "Not Found", "file not selected", "text/plain; charset=utf-8");
+            return;
+        }
+        long len = job.selectedLength;
+        long start = 0;
+        long end = len - 1;
+        boolean hasRange = false;
+        boolean invalidRange = false;
+        if (rangeHeader != null && rangeHeader.toLowerCase(Locale.US).startsWith("bytes=")) {
+            String spec = rangeHeader.substring(6).trim();
+            int comma = spec.indexOf(',');
+            if (comma >= 0) spec = spec.substring(0, comma).trim();
+            int dash = spec.indexOf('-');
+            if (dash >= 0) {
+                String a = spec.substring(0, dash).trim();
+                String b = spec.substring(dash + 1).trim();
+                try {
+                    if (a.isEmpty()) {
+                        if (!b.isEmpty()) {
+                            long n = Long.parseLong(b);
+                            if (n > 0) {
+                                start = Math.max(0, len - n);
+                                end = len - 1;
+                                hasRange = true;
+                            } else {
+                                invalidRange = true;
+                            }
+                        } else {
+                            invalidRange = true;
+                        }
+                    } else {
+                        start = Long.parseLong(a);
+                        end = b.isEmpty() ? len - 1 : Long.parseLong(b);
+                        if (end >= len) end = len - 1;
+                        hasRange = true;
+                    }
+                } catch (NumberFormatException e) {
+                    invalidRange = true;
+                }
+            } else {
+                invalidRange = true;
+            }
+        }
+        if (len <= 0 || invalidRange || (hasRange && (start < 0 || start >= len || start > end))) {
+            String headers = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                    "Content-Range: bytes */" + Math.max(0, len) + "\r\n" +
+                    "Content-Length: 0\r\n" +
+                    CORS_HEADERS +
+                    "Connection: close\r\n\r\n";
+            out.write(headers.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            return;
+        }
+        if (!hasRange) {
+            start = 0;
+            end = len - 1;
+        }
+        long contentLength = end - start + 1;
+        engine.clearStreamError(job);
+        StringBuilder h = new StringBuilder();
+        h.append(hasRange ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+        h.append("Content-Type: ").append(mimeOf(job.selectedExt)).append("\r\n");
+        h.append("Accept-Ranges: bytes\r\n");
+        h.append("Content-Length: ").append(contentLength).append("\r\n");
+        if (hasRange) {
+            h.append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(len).append("\r\n");
+        }
+        h.append(CORS_HEADERS);
+        h.append("Cache-Control: no-store\r\n");
+        h.append("Connection: close\r\n\r\n");
+        out.write(h.toString().getBytes(StandardCharsets.US_ASCII));
+        out.flush();
+        if (isHead) return;
+
+        int pieceLen = Math.max(1, job.pieceLength);
+        long fileBase = job.selectedOffset;
+        long pos = start;
+        while (pos <= end) {
+            if (job.removed) break;
+            int piece = (int) ((fileBase + pos) / pieceLen);
+            byte[] slice = engine.readPiece(job, fileIdx, piece, PIECE_TIMEOUT_MS);
+            if (slice == null) {
+                engine.markStreamError(job,
+                        "Os peers não enviaram dados suficientes a tempo. O torrent pode estar sem seeds.");
+                break;
+            }
+            long sliceStart = job.sliceStart(fileIdx, piece);
+            long offL = pos - sliceStart;
+            if (offL < 0 || offL >= slice.length) {
+                engine.markStreamError(job, "Falha ao ler os dados do torrent.");
+                break;
+            }
+            int off = (int) offL;
+            int n = (int) Math.min((long) (slice.length - off), end - pos + 1);
+            if (n <= 0) break;
+            out.write(slice, off, n);
+            out.flush();
+            pos += n;
+        }
+    }
+
+    private void handleSubs(OutputStream out, TorrentJob job, int fileIdx, boolean isHead) throws IOException {
+        if (!engine.awaitReady(job, READY_TIMEOUT_MS)) {
+            sendSimple(out, 503, "Service Unavailable", "torrent not ready", "text/plain; charset=utf-8");
+            return;
+        }
+        if (fileIdx < 0 || fileIdx >= job.fileLengths.length) {
+            sendSimple(out, 404, "Not Found", "subtitle not found", "text/plain; charset=utf-8");
+            return;
+        }
+        String ext = job.fileExts[fileIdx];
+        if (!"srt".equals(ext) && !"vtt".equals(ext)) {
+            sendSimple(out, 415, "Unsupported Media Type", "unsupported subtitle", "text/plain; charset=utf-8");
+            return;
+        }
+        byte[] raw = engine.readFileBytes(job, fileIdx, PIECE_TIMEOUT_MS);
+        if (raw == null) {
+            sendSimple(out, 504, "Gateway Timeout", "subtitle not available", "text/plain; charset=utf-8");
+            return;
+        }
+        byte[] body = "vtt".equals(ext) ? raw : srtToVtt(raw);
+        String headers = "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: text/vtt; charset=utf-8\r\n" +
+                "Content-Length: " + body.length + "\r\n" +
+                CORS_HEADERS +
+                "Cache-Control: no-store\r\n" +
+                "Connection: close\r\n\r\n";
+        out.write(headers.getBytes(StandardCharsets.US_ASCII));
+        if (!isHead) out.write(body);
+        out.flush();
+    }
+
+    private static void sendSimple(OutputStream out, int code, String reason, String body, String contentType)
+            throws IOException {
+        byte[] bytes = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
+        String headers = "HTTP/1.1 " + code + " " + reason + "\r\n" +
+                "Content-Type: " + contentType + "\r\n" +
+                "Content-Length: " + bytes.length + "\r\n" +
+                CORS_HEADERS +
+                "Cache-Control: no-store\r\n" +
+                "Connection: close\r\n\r\n";
+        out.write(headers.getBytes(StandardCharsets.US_ASCII));
+        if (bytes.length > 0) out.write(bytes);
+        out.flush();
+    }
+
+    private static String readLine(InputStream in, int max) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int c;
+        boolean any = false;
+        while ((c = in.read()) != -1) {
+            any = true;
+            if (c == '\n') break;
+            if (c != '\r') {
+                if (buf.size() < max) buf.write(c);
+            }
+        }
+        if (!any && buf.size() == 0) return null;
+        return new String(buf.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static String mimeOf(String ext) {
+        if (ext == null) return "application/octet-stream";
+        switch (ext.toLowerCase(Locale.US)) {
+            case "mp4":
+            case "m4v":
+                return "video/mp4";
+            case "webm":
+                return "video/webm";
+            case "mov":
+                return "video/quicktime";
+            case "ogv":
+                return "video/ogg";
+            case "mkv":
+                return "video/x-matroska";
+            case "avi":
+                return "video/x-msvideo";
+            case "ts":
+            case "m2ts":
+                return "video/mp2t";
+            case "wmv":
+                return "video/x-ms-wmv";
+            case "flv":
+                return "video/x-flv";
+            case "mpg":
+            case "mpeg":
+                return "video/mpeg";
+            case "3gp":
+                return "video/3gpp";
+            default:
+                return "application/octet-stream";
+        }
+    }
+
+    private static byte[] srtToVtt(byte[] raw) {
+        String text = new String(raw, StandardCharsets.UTF_8);
+        if (!text.isEmpty() && text.charAt(0) == '\uFEFF') text = text.substring(1);
+        if (text.trim().startsWith("WEBVTT")) {
+            return text.getBytes(StandardCharsets.UTF_8);
+        }
+        text = text.replace("\r\n", "\n").replace('\r', '\n');
+        text = text.replaceAll("(\\d{2}:\\d{2}:\\d{2}),(\\d{3})", "$1.$2");
+        String vtt = "WEBVTT\n\n" + text;
+        return vtt.getBytes(StandardCharsets.UTF_8);
+    }
+}

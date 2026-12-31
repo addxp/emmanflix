@@ -35,8 +35,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * EmmanFlix para Android — invólucro WebView do EmmanFlix.
- * Funciona de qualquer lugar pela URL pública (túnel https) ou, na mesma rede Wi-Fi, pelo IP local do PC.
+ * EmmanFlix para Android — WebView do EmmanFlix + motor de torrent nativo (libtorrent4j).
+ * A interface vem do servidor EmmanFlix; quando o player escolhe uma fonte torrent, o
+ * próprio celular baixa o arquivo direto dos peers (método 2) e o entrega ao player por
+ * um servidor HTTP local em 127.0.0.1. Se o motor nativo não estiver disponível, o
+ * player continua usando o WebTorrent do servidor automaticamente.
  */
 public class MainActivity extends Activity {
     private static final String PREFS = "emmanflix";
@@ -48,6 +51,9 @@ public class MainActivity extends Activity {
     private View setupPanel;
     private EditText serverInput;
     private TextView setupMessage;
+    private TorrentEngine torrentEngine;
+    private LocalStreamServer streamServer;
+    private NativeBridge nativeBridge;
     private FrameLayout fullscreenContainer;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
@@ -90,7 +96,7 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.1");
+        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.2");
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -104,6 +110,8 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new EmmanWebClient());
         chromeClient = new EmmanChromeClient();
         webView.setWebChromeClient(chromeClient);
+
+        startTorrentEngine();
 
         connectBtn.setOnClickListener(v -> connectFromInput());
         retryBtn.setOnClickListener(v -> {
@@ -119,6 +127,33 @@ public class MainActivity extends Activity {
         });
 
         loadHome();
+    }
+
+    /**
+     * Sobe o motor de torrent nativo e o servidor HTTP local e expõe a ponte
+     * window.EmmanNative para o player web. Qualquer falha aqui apenas desativa
+     * o método 2: o player continua funcionando com o torrent do servidor.
+     */
+    private void startTorrentEngine() {
+        try {
+            torrentEngine = new TorrentEngine(this);
+            streamServer = new LocalStreamServer(torrentEngine);
+            streamServer.start();
+            nativeBridge = new NativeBridge(torrentEngine, streamServer);
+            webView.addJavascriptInterface(nativeBridge, "EmmanNative");
+            torrentEngine.setForeground(true);
+            torrentEngine.startAsync();
+        } catch (Throwable t) {
+            if (streamServer != null) {
+                try { streamServer.stop(); } catch (Throwable ignore) { }
+            }
+            if (torrentEngine != null) {
+                try { torrentEngine.shutdown(); } catch (Throwable ignore) { }
+            }
+            torrentEngine = null;
+            streamServer = null;
+            nativeBridge = null;
+        }
     }
 
     private void applyWindowColors() {
@@ -244,6 +279,10 @@ public class MainActivity extends Activity {
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             pageError = false;
             progressBar.setVisibility(View.VISIBLE);
+            // Recarregar/navegar para outra página fecha o player: nada de torrent órfão.
+            if (torrentEngine != null) {
+                try { torrentEngine.removeAll(); } catch (Throwable ignore) { }
+            }
         }
 
         @Override
@@ -372,6 +411,23 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (torrentEngine != null) {
+            try { torrentEngine.setForeground(true); } catch (Throwable ignore) { }
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        // App foi para segundo plano: pausa o torrent para não gastar dados/bateria.
+        if (torrentEngine != null) {
+            try { torrentEngine.setForeground(false); } catch (Throwable ignore) { }
+        }
+        super.onStop();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         if (webView != null) {
@@ -391,6 +447,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        if (streamServer != null) {
+            try { streamServer.stop(); } catch (Throwable ignore) { }
+            streamServer = null;
+        }
+        if (torrentEngine != null) {
+            try { torrentEngine.shutdown(); } catch (Throwable ignore) { }
+            torrentEngine = null;
+        }
         if (webView != null) {
             try {
                 webView.stopLoading();
