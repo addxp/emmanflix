@@ -5,7 +5,7 @@ Aplicativo nativo (WebView) que abre o EmmanFlix em tela cheia, com a interface 
 - **APK pronto:** `EmmanFlix.apk` (também em `C:\Users\emmanuel\Desktop\EmmanFlix.apk` e `C:\Users\emmanuel\cinelivre\EmmanFlix.apk`)
 - **Pacote:** `com.emmanflix.app` · versão `1.1.0` (versionCode 2)
 - **Requisitos:** Android 7.0+ (API 24); o PC precisa estar ligado, com internet e com o EmmanFlix rodando
-- **Endereço padrão embutido no app:** lido de `data\public-url.txt` na hora de compilar (o script `tools\atualizar-url.ps1` grava sozinho). A URL atual aparece no launcher/`tools\status.ps1`.
+- **Endereço padrão embutido no app:** atualmente **https://emmanflix.onrender.com** (Render). Para trocar, compile com `build-apk.ps1 -ServerUrl https://...`; para voltar ao túnel local do PC, use `tools\atualizar-url.ps1` (lê `data\public-url.txt`).
 - **Assinatura:** chave própria em `keystore/emmanflix.keystore` (PKCS12, alias `emmanflix`, senha `emmanflix`) — guarde-a para publicar atualizações
 
 ## Como compartilhar com os amigos

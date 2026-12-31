@@ -23,14 +23,15 @@ O servidor já sobe em `0.0.0.0:3000` (configurado em `config.json`), então cel
 O EmmanFlix também tem app nativo para Android (WebView em tela cheia com o player próprio, fullscreen imersivo, botão Voltar integrado e tela de configuração do servidor):
 
 - **APK pronto:** `Desktop\EmmanFlix.apk` (cópias em `android\EmmanFlix.apk` e `EmmanFlix.apk`)
-- **Compartilhar com amigos:** mande o APK; ele já vem apontando para a URL pública atual do túnel, então funciona fora da sua rede Wi-Fi. Amigos sem Android podem usar a mesma URL no navegador.
-- **Atualizar a URL no APK** (se o túnel reiniciar e o endereço mudar): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\atualizar-url.ps1`
+- **Compartilhar com amigos:** mande o APK; ele já vem apontando para **https://emmanflix.onrender.com** (EmmanFlix hospedado no Render, funciona com o seu PC desligado). Amigos sem Android podem usar a mesma URL no navegador.
+- **Atualizar a URL no APK** (se um dia mudar de servidor): `powershell -NoProfile -ExecutionPolicy Bypass -File android\build-apk.ps1 -ServerUrl "https://..."` — o mesmo script também atualiza `tools\atualizar-url.ps1` para a URL do túnel local.
 - **Recompilar:** `cd android; powershell -NoProfile -ExecutionPolicy Bypass -File build-apk.ps1 -ServerUrl https://...` (usa o JDK 17 e o Android SDK portáteis em `android\.toolchain`, sem Gradle/Android Studio).
 - Detalhes, estrutura e solução de problemas: [`android/README.md`](android/README.md).
 
-## Sempre ligado: supervisor, autostart e túnel público
+## Sempre ligado: Render (nuvem) + supervisor local
 
-`tools\supervisor.mjs` mantém duas coisas rodando e reinicia qualquer uma que caia (com backoff):
+- **Produção (amigos):** **https://emmanflix.onrender.com** — servidor EmmanFlix rodando no Render Free (Docker, sem cartão de crédito), com o plano B local abaixo. O APK em `Desktop\EmmanFlix.apk` já aponta para lá. O Render dorme após 15 min sem tráfego; o workflow `.github/workflows/keepalive.yml` (GitHub Actions, a cada 5 min) pinga `/api/health` para manter acordado. Limites do plano: 5 GB de saída/mês e 512 MB de RAM (detalhes e solução de problemas em [`DEPLOY-RENDER.md`](DEPLOY-RENDER.md)).
+- **Plano B / uso local (seu PC):** o supervisor continua rodando no PC. `tools\supervisor.mjs` mantém duas coisas rodando e reinicia qualquer uma que caia (com backoff):
 
 - **Servidor EmmanFlix** (`node server.js`), logs em `data\supervisor-server.log`
 - **Túnel público** (`tools\cloudflared.exe tunnel --url http://127.0.0.1:3000`), que dá uma URL `https://<aleatória>.trycloudflare.com` gravada em `data\public-url.txt` e registrada em `data\supervisor.log`
@@ -44,7 +45,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\status.ps1
 - **Início automático no logon (sem administrador):** `tools\instalar-autostart.ps1` cria o atalho `EmmanFlixSupervisor.vbs` na pasta Inicializar do usuário. Já instalado e testado.
 - **Início no boot, antes do login (requer administrador):** rode `tools\instalar-autostart-admin.ps1` em um PowerShell como administrador; ele cria a tarefa agendada `EmmanFlix` (SYSTEM, ONSTART), libera a porta 3000 no firewall privado e inicia a tarefa.
 - **Sono/hibernação:** os timeouts de suspensão, hibernação e desligamento do disco foram zerados no plano de energia (a tela ainda pode desligar em 15 min). O PC precisa ficar ligado e com internet para o túnel funcionar.
-- **Alternativa sem cartão de crédito (nuvem):** o projeto inclui `Dockerfile` e `render.yaml` para rodar no Render Free (sem cartão, com limites de 5 GB/mês, sono após 15 min e 512 MB). Passo a passo em [`DEPLOY-RENDER.md`](DEPLOY-RENDER.md).
+- **Alternativa sem cartão de crédito (nuvem):** **https://emmanflix.onrender.com** está no ar no Render Free (sem cartão, com limites de 5 GB/mês, sono após 15 min e 512 MB), mantido acordado pelo workflow `.github/workflows/keepalive.yml`. Passo a passo e limites em [`DEPLOY-RENDER.md`](DEPLOY-RENDER.md).
 - **Segurança:** o túnel expõe o EmmanFlix publicamente para quem tiver a URL (aleatória, sem senha). Compartilhe só com amigos; um login/domínio próprio pode ser adicionado depois.
 
 ## O que mudou na versão 1.2 (EmmanFlix)

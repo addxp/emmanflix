@@ -1,6 +1,14 @@
 # EmmanFlix no Render (grátis, sem cartão de crédito)
 
-O Render é a única plataforma de containers que (em dez/2026) roda um serviço web **sem pedir cartão de crédito**. O projeto já está preparado para subir lá: `Dockerfile`, `.dockerignore`, `render.yaml` e suporte a `PORT`/`HOST`/`STREAM_BUFFER_MB` por variável de ambiente.
+## Status: já implantado
+
+- **URL pública:** https://emmanflix.onrender.com (testada: `/api/health`, catálogo, busca e streaming de MP4 via WebTorrent funcionando — Sintel 720p ficou pronto em ~8 s com 2 peers)
+- **Repositório:** https://github.com/addxp/emmanflix (branch `main`)
+- **APK:** `Desktop\EmmanFlix.apk` já compilado com essa URL embutida
+- **Keep-alive:** `.github/workflows/keepalive.yml` pinga `/api/health` a cada 5 min pelo GitHub Actions (grátis em repositório público) para o Render não dormir após 15 min. Se o GitHub atrasar um agendamento, o primeiro acesso seguinte pode levar ~1 min para acordar. O GitHub desativa workflows agendados após 60 dias sem atividade no repositório — se isso acontecer, faça um commit qualquer ou use um monitor externo (cron-job.org/UptimeRobot) apontando para `https://emmanflix.onrender.com/api/health` a cada 10 min.
+- **Redeploy:** todo push em `main` dispara um novo deploy automático no Render. Depois de mudar o servidor, rode `powershell -NoProfile -ExecutionPolicy Bypass -File android\build-apk.ps1 -ServerUrl "https://emmanflix.onrender.com"` para recompilar o APK.
+
+O Render é a única plataforma de containers que (em dez/2026) roda um serviço web **sem pedir cartão de crédito**. O projeto está preparado para subir lá: `Dockerfile`, `.dockerignore`, `render.yaml` e suporte a `PORT`/`HOST`/`STREAM_BUFFER_MB` por variável de ambiente.
 
 ## Antes de começar: o que esperar do plano gratuito
 
