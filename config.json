@@ -7,7 +7,7 @@
   ],
   "ffmpegPath": "",
   "torrentIdleMinutes": 30,
-  "streamBufferMB": 64,
+  "streamBufferMB": 32,
   "translate": true,
   "translateTarget": "pt-BR",
   "logLevel": "info"

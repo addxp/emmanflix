@@ -1,14 +1,14 @@
 # EmmanFlix para Android
 
-Aplicativo nativo (WebView) que abre o EmmanFlix em tela cheia, com a interface e o player próprios do EmmanFlix — nada de navegador com barra de endereço. Funciona de qualquer lugar pela **URL pública** (Cloudflare ou Render) ou, na mesma rede Wi-Fi, pelo IP local do PC. Desde a **1.2.0** o app tem **motor de torrent embutido (método 2)**: o celular baixa o vídeo direto dos peers e reproduz localmente, sem o vídeo passar pela hospedagem.
+Aplicativo nativo (WebView) que abre o EmmanFlix em tela cheia, com a interface e o player próprios do EmmanFlix — nada de navegador com barra de endereço. Funciona de qualquer lugar pela **URL pública** (Square Cloud) ou, na mesma rede Wi-Fi, pelo IP local do PC. Desde a **1.2.0** o app tem **motor de torrent embutido (método 2)**: o celular baixa o vídeo direto dos peers e reproduz localmente, sem o vídeo passar pela hospedagem.
 
 - **APK pronto:** `EmmanFlix.apk` (também em `C:\Users\emmanuel\Desktop\EmmanFlix.apk` e `C:\Users\emmanuel\cinelivre\EmmanFlix.apk`)
-- **Pacote:** `com.emmanflix.app` · versão `1.2.0` (versionCode 3)
+- **Pacote:** `com.emmanflix.app` · versão `1.2.1` (versionCode 4)
 - **Requisitos:** Android 7.0+ (API 24), aparelho com ARM (arm64-v8a ou armeabi-v7a — praticamente todos os celulares; emuladores x86_64 não têm o `.so` incluído)
-- **Endereço padrão embutido no app:** atualmente **https://emmanflix.onrender.com** (Render). Para trocar, compile com `build-apk.ps1 -ServerUrl https://...`; para voltar ao túnel local do PC, use `tools\atualizar-url.ps1` (lê `data\public-url.txt`).
+- **Endereço padrão embutido no app:** atualmente **https://emmanflix.squareweb.app** (Square Cloud). Para trocar, compile com `build-apk.ps1 -ServerUrl https://...`; para voltar ao túnel local do PC, use `tools\atualizar-url.ps1` (lê `data\public-url.txt`).
 - **Assinatura:** chave própria em `keystore/emmanflix.keystore` (PKCS12, alias `emmanflix`, senha `emmanflix`) — guarde-a para publicar atualizações
 
-> **Importante:** o método 2 depende da página web atualizada (em `public/js/api.js` e `public/js/player.js`) servida pelo Render. Se o Render ainda estiver com a versão antiga dos arquivos, o app continua funcionando pelo motor do servidor (WebTorrent), sem o download no celular.
+> **Importante:** o método 2 depende da página web atualizada (em `public/js/api.js` e `public/js/player.js`) servida pela Square Cloud. Se o servidor estiver com uma versão antiga dos arquivos, o app continua funcionando pelo motor do servidor (WebTorrent), sem o download no celular.
 
 ## Método 2 — torrent no próprio celular
 
@@ -18,7 +18,7 @@ Quando o player escolhe uma fonte torrent, em vez de pedir `/api/torrent` ao ser
 2. O `TorrentEngine` (libtorrent4j 2.1.0-39) inicia o magnet com os mesmos trackers do servidor, recebe os metadados, escolhe o arquivo (índice pedido pelo addon ou o maior vídeo) e marca **todos os outros arquivos como ignorados** — só o vídeo escolhido (e legendas `.srt`/`.vtt`, quando pedidas) é baixado.
 3. O download é **sequencial com janela limitada**: as peças vão da posição atual até ~**96 MB à frente no Wi-Fi** (48 MB em dados móveis), no máximo 160 peças. Ao pausar o vídeo, o celular para de baixar ao encher a janela; ao fechar o player, o torrent é removido e a pasta é apagada.
 4. O `LocalStreamServer` sobe em `127.0.0.1:<porta aleatória>` e entrega `/torrent/<hash>/stream/<idx>` com `Range` (206), lendo as peças do disco — com barreira `flushCache()` + alerta `CACHE_FLUSHED` para o arquivo já estar gravado — e `/torrent/<hash>/subs/<idx>.vtt` (converte SRT para WebVTT na hora).
-5. O player web usa `http://127.0.0.1:...` como `src` do `<video>` (o WebView tem `MIXED_CONTENT_ALWAYS_ALLOW` e `usesCleartextTraffic`). O vídeo inteiro vai do peer → celular → player, sem subir para o Render.
+5. O player web usa `http://127.0.0.1:...` como `src` do `<video>` (o WebView tem `MIXED_CONTENT_ALWAYS_ALLOW` e `usesCleartextTraffic`). O vídeo inteiro vai do peer → celular → player, sem subir para a Square Cloud.
 
 ### Consumo no celular e o que o app faz para reduzir
 
@@ -35,7 +35,7 @@ Quando o player escolhe uma fonte torrent, em vez de pedir `/api/torrent` ao ser
 
 ## Como compartilhar com os amigos
 
-1. Deixe o servidor + túnel rodando (o supervisor cuida disso; veja abaixo) ou use o Render.
+1. Deixe o servidor + túnel rodando (o supervisor cuida disso; veja abaixo) ou use a Square Cloud (produção, `https://emmanflix.squareweb.app`, não precisa do PC ligado).
 2. Envie o `EmmanFlix.apk` (Desktop) por WhatsApp/Drive/link. Seus amigos instalam autorizando "apps de fontes desconhecidas".
 3. Ao abrir, o app conecta sozinho na URL pública atual e já mostra o EmmanFlix.
 4. Amigos com iPhone/PC podem usar a mesma URL pública no navegador (nesse caso o vídeo ainda passa pelo servidor).
@@ -99,13 +99,13 @@ O APK final fica em `android\EmmanFlix.apk` (~12 MB, `classes.dex` com o app + l
 
 ## Solução de problemas
 
-- **App mostra "Não foi possível conectar":** o PC precisa estar ligado, com internet e com o EmmanFlix rodando; confira com `powershell -File tools\status.ps1`. Se a URL mudou, use `tools\atualizar-url.ps1` ou cole a nova URL na tela do app. (Com o Render, verifique https://emmanflix.onrender.com/api/health.)
+- **App mostra "Não foi possível conectar":** confira sua internet e se o servidor está no ar (`https://emmanflix.squareweb.app/api/health`). No plano B local (túnel do PC), o PC precisa estar ligado e com o EmmanFlix rodando; confira com `powershell -File tools\status.ps1` e, se a URL mudou, use `tools\atualizar-url.ps1` ou cole a nova URL na tela do app.
 - **Na mesma rede Wi-Fi:** dá para usar `http://192.168.1.108:3000` no app; para isso libere a porta 3000 no firewall (exige administrador):
   `New-NetFirewallRule -DisplayName "EmmanFlix (Node.js)" -Direction Inbound -Protocol TCP -LocalPort 3000 -Action Allow -Profile Private`
 - **Vídeo não inicia no celular (método 2):** prefira fontes MP4/H.264 720p/1080p com seeds; o app não transcodifica no aparelho. Em “Escolher outra fonte”, fontes em MKV/HEVC podem falhar.
 - **"Espaço insuficiente no celular":** o app precisa do tamanho do arquivo + 48 MB livres para evitar encher o armazenamento; libere espaço ou escolha fonte menor/720p.
 - **Quer conferir se o motor nativo está ativo:** no player, a linha de estatísticas mostra “X baixado” (em vez de “X no buffer”) e “Motor torrent do celular” no texto de conexão. Sem a ponte (ou no navegador), o player usa o WebTorrent do servidor como antes.
-- **Vídeo não inicia no navegador/PC:** prefira fontes MP4/H.264 720p/1080p; no servidor o tráfego passa pelo túnel/Render, então a velocidade depende também da saída da hospedagem.
+- **Vídeo não inicia no navegador/PC:** prefira fontes MP4/H.264 720p/1080p; no servidor o tráfego passa pelo túnel/Square Cloud, então a velocidade depende também da saída da hospedagem.
 
 ## Notas técnicas
 

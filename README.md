@@ -22,15 +22,15 @@ O servidor já sobe em `0.0.0.0:3000` (configurado em `config.json`), então cel
 
 O EmmanFlix também tem app nativo para Android (WebView em tela cheia com o player próprio, fullscreen imersivo, botão Voltar integrado e tela de configuração do servidor):
 
-- **APK pronto:** `Desktop\EmmanFlix.apk` (cópias em `android\EmmanFlix.apk` e `EmmanFlix.apk`) — versão `1.2.0` com **motor de torrent nativo (método 2)**: o celular baixa o vídeo direto dos peers pelo app e reproduz por um servidor local em `127.0.0.1`, sem o vídeo passar pelo Render (a hospedagem só entrega catálogo e API, então os 5 GB/mês de saída duram muito mais). O arquivo baixado fica em pasta privada do app e é apagado ao fechar o player; em segundo plano o torrent pausa; upload limitado a 64 KB/s; só o arquivo escolhido é baixado, com janela de 96 MB à frente no Wi-Fi (48 MB em dados móveis). Em navegador/PC nada muda: continua usando o WebTorrent do servidor. Detalhes em [`android/README.md`](android/README.md).
-- **Compartilhar com amigos:** mande o APK; ele já vem apontando para **https://emmanflix.onrender.com** (EmmanFlix hospedado no Render, funciona com o seu PC desligado). Amigos sem Android podem usar a mesma URL no navegador (nesse caso o vídeo ainda passa pelo Render).
+- **APK pronto:** `Desktop\EmmanFlix.apk` (cópias em `android\EmmanFlix.apk` e `EmmanFlix.apk`) — versão `1.2.1` com **motor de torrent nativo (método 2)**: o celular baixa o vídeo direto dos peers pelo app e reproduz por um servidor local em `127.0.0.1`, sem o vídeo passar pela Square Cloud (a hospedagem só entrega catálogo e API). O arquivo baixado fica em pasta privada do app e é apagado ao fechar o player; em segundo plano o torrent pausa; upload limitado a 64 KB/s; só o arquivo escolhido é baixado, com janela de 96 MB à frente no Wi-Fi (48 MB em dados móveis). Em navegador/PC nada muda: continua usando o WebTorrent do servidor. Detalhes em [`android/README.md`](android/README.md).
+- **Compartilhar com amigos:** mande o APK; ele já vem apontando para **https://emmanflix.squareweb.app** (EmmanFlix hospedado na Square Cloud, funciona com o seu PC desligado). Amigos sem Android podem usar a mesma URL no navegador (nesse caso o vídeo ainda passa pela Square Cloud).
 - **Atualizar a URL no APK** (se um dia mudar de servidor): `powershell -NoProfile -ExecutionPolicy Bypass -File android\build-apk.ps1 -ServerUrl "https://..."` — o mesmo script também atualiza `tools\atualizar-url.ps1` para a URL do túnel local.
 - **Recompilar:** `cd android; powershell -NoProfile -ExecutionPolicy Bypass -File build-apk.ps1 -ServerUrl https://...` (usa o JDK 17 e o Android SDK portáteis em `android\.toolchain`, sem Gradle/Android Studio).
 - Detalhes, estrutura e solução de problemas: [`android/README.md`](android/README.md).
 
-## Sempre ligado: Render (nuvem) + supervisor local
+## Sempre ligado: Square Cloud (nuvem) + supervisor local
 
-- **Produção (amigos):** **https://emmanflix.onrender.com** — servidor EmmanFlix rodando no Render Free (Docker, sem cartão de crédito), com o plano B local abaixo. O APK em `Desktop\EmmanFlix.apk` já aponta para lá. O Render dorme após 15 min sem tráfego; o workflow `.github/workflows/keepalive.yml` (GitHub Actions, a cada 5 min) pinga `/api/health` para manter acordado. Limites do plano: 5 GB de saída/mês e 512 MB de RAM (detalhes e solução de problemas em [`DEPLOY-RENDER.md`](DEPLOY-RENDER.md)).
+- **Produção (amigos):** **https://emmanflix.squareweb.app** — servidor EmmanFlix rodando na Square Cloud (plano Hobby: 1 GB de RAM, 1 vCPU, 100 Mbps, tráfego e requisições ilimitados, pago com PIX), sem dormir e sem limite mensal de GB. O APK em `Desktop\EmmanFlix.apk` já aponta para lá. O deploy é automático a cada push em `main` (configuração em `squarecloud.app`); passo a passo, limites e renovação do PIX em [`DEPLOY-SQUARECLOUD.md`](DEPLOY-SQUARECLOUD.md).
 - **Plano B / uso local (seu PC):** o supervisor continua rodando no PC. `tools\supervisor.mjs` mantém duas coisas rodando e reinicia qualquer uma que caia (com backoff):
 
 - **Servidor EmmanFlix** (`node server.js`), logs em `data\supervisor-server.log`
@@ -45,7 +45,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\status.ps1
 - **Início automático no logon (sem administrador):** `tools\instalar-autostart.ps1` cria o atalho `EmmanFlixSupervisor.vbs` na pasta Inicializar do usuário. Já instalado e testado.
 - **Início no boot, antes do login (requer administrador):** rode `tools\instalar-autostart-admin.ps1` em um PowerShell como administrador; ele cria a tarefa agendada `EmmanFlix` (SYSTEM, ONSTART), libera a porta 3000 no firewall privado e inicia a tarefa.
 - **Sono/hibernação:** os timeouts de suspensão, hibernação e desligamento do disco foram zerados no plano de energia (a tela ainda pode desligar em 15 min). O PC precisa ficar ligado e com internet para o túnel funcionar.
-- **Alternativa sem cartão de crédito (nuvem):** **https://emmanflix.onrender.com** está no ar no Render Free (sem cartão, com limites de 5 GB/mês, sono após 15 min e 512 MB), mantido acordado pelo workflow `.github/workflows/keepalive.yml`. Passo a passo e limites em [`DEPLOY-RENDER.md`](DEPLOY-RENDER.md).
+- **Nuvem (produção):** a produção fica na **Square Cloud** — **https://emmanflix.squareweb.app** (PIX, tráfego ilimitado, sem dormir; detalhes em [`DEPLOY-SQUARECLOUD.md`](DEPLOY-SQUARECLOUD.md)). O Render Free (`https://emmanflix.onrender.com`, 5 GB/mês e sono após 15 min) virou legado e não é mais usado pelo APK; a documentação antiga continua em [`DEPLOY-RENDER.md`](DEPLOY-RENDER.md).
 - **Segurança:** o túnel expõe o EmmanFlix publicamente para quem tiver a URL (aleatória, sem senha). Compartilhe só com amigos; um login/domínio próprio pode ser adicionado depois.
 
 ## O que mudou na versão 1.2 (EmmanFlix)
@@ -85,7 +85,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\status.ps1
 | `addons` | Cinemeta + Torrentio (`sort=seeders\|language=portuguese`) | URLs de `manifest.json` no protocolo Stremio |
 | `ffmpegPath` | `""` | Caminho de um ffmpeg próprio (vazio = embutido do `ffmpeg-static` ou do sistema) |
 | `torrentIdleMinutes` | `30` | Remove torrents sem uso após N minutos |
-| `streamBufferMB` | `64` | Buffer em RAM por vídeo em reprodução |
+| `streamBufferMB` | `32` | Buffer em RAM por vídeo em reprodução (32 MB deixa folga no plano de 1 GB; o padrão do código é 64) |
 | `translate` | `true` | Traduz sinopses/descrições para pt-BR |
 | `translateTarget` | `pt-BR` | Idioma de destino da tradução |
 
@@ -115,6 +115,7 @@ Se o `config.json` tiver o Torrentio antigo (`https://torrentio.strem.fun/manife
   - `public/js/player.js` — player e controles próprios.
   - `public/js/api.js` — cliente da API, armazenamento local e ícones.
 - `data/` — caches (`translations.json`, `certifications.json`) e logs (`server.out.log`/`server.err.log` quando iniciado em segundo plano).
+- `squarecloud.app` — configuração de deploy na Square Cloud (`MAIN=server.js`, `MEMORY=1024`, `SUBDOMAIN=emmanflix`, `AUTORESTART=true`).
 - `android/` — app Android: `MainActivity` (WebView), `TorrentEngine` (libtorrent4j), `LocalStreamServer` (HTTP em `127.0.0.1` com Range) e `NativeBridge` (`window.EmmanNative`); o player web (`public/js/api.js` e `player.js`) detecta a ponte e passa a usar o torrent do celular automaticamente.
 
 ## Solução de problemas
