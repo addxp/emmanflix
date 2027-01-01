@@ -8,6 +8,8 @@ tools/cloudflared.exe
 *.apk
 *.idsig
 *.ipk
+*.exe
+pc/EmmanFlix.ico
 webos/build/
 *.log
 *.tmp

@@ -39,6 +39,18 @@ O EmmanFlix também tem app próprio para TVs LG (webOS 3.0 ou mais nova), feito
 - **Recompilar o IPK:** `cd C:\Users\emmanuel\cinelivre; node webos\package-tv.mjs` (Node puro, sem dependências; gera, verifica e copia o pacote). O app fica em `webos/app/` (HTML/CSS/JS ES5 + fontes locais, sem CDN), compatível com o Chromium 38 do webOS 3.x. O `server.js` responde CORS em `/api/*` para o app poder rodar na TV.
 - **Observação:** o app não foi testado em uma TV física (não havia aparelho webOS disponível); a validação foi feita no Edge headless em 1920×1080 e 1280×720 com servidor e torrent locais. Torrents e ffmpeg rodam no servidor, não na TV; a TV precisa de internet.
 
+## Aplicativo para PC (Windows)
+
+O EmmanFlix também tem um app para Windows que abre em **janela própria** (sem barra de endereço, como um programa), com ícone na barra de tarefas:
+
+- **Executável pronto:** `Desktop\EmmanFlix.exe` (cópia em `EmmanFlix.exe` na raiz do projeto) — `EmmanFlix.exe` 1.0.0, ~125 KB, .NET Framework 4.x (já vem no Windows 10/11).
+- **Como funciona:** o app usa o Microsoft Edge (ou Google Chrome, se for o único instalado) em modo aplicativo (`--app`), com um perfil separado em `%LOCALAPPDATA%\EmmanFlix\Browser`. Por padrão aponta para o servidor local **http://127.0.0.1:3000**: se ele já estiver rodando (pelo supervisor), só abre a janela; se estiver parado, inicia `node server.js` sozinho e **encerra esse servidor quando a janela é fechada**. Nada de `server.js` é alterado.
+- **Usar o servidor online:** edite `%APPDATA%\EmmanFlix\config.txt` e troque para `url=https://emmanflix.squareweb.app` (ou rode `EmmanFlix.exe --url=https://emmanflix.squareweb.app`). Também aceita `--url=http://192.168.1.108:3000` ou a variável `EMMANFLIX_URL`.
+- **Requisitos:** Windows 10/11 com Microsoft Edge (ou Chrome) e, para o modo local, Node.js instalado (`node.exe` no PATH ou em `Program Files\nodejs`). Se o servidor local não responder, o app pergunta se quer abrir a versão online.
+- **Logs:** `%LOCALAPPDATA%\EmmanFlix\app.log` (abertura/fechamento da janela e do servidor) e `server.log` (saída do `node server.js` quando iniciado pelo app).
+- **Recompilar:** `powershell -NoProfile -ExecutionPolicy Bypass -File pc\build-pc.ps1` (compila `pc\EmmanFlix.cs` com o `csc.exe` do .NET Framework, gera `pc\EmmanFlix.ico` se faltar, e copia o `.exe` para a raiz e para a Área de Trabalho).
+- **Observação:** o executável não tem assinatura digital, então o Windows SmartScreen pode pedir “Mais informações → Executar assim mesmo” na primeira vez. O app foi testado neste PC (abertura com servidor local próprio, carregamento da página, fechamento da janela e encerramento do servidor); não foi testado em outros computadores.
+
 ## Sempre ligado: Square Cloud (nuvem) + supervisor local
 
 - **Produção (amigos):** **https://emmanflix.squareweb.app** — servidor EmmanFlix rodando na Square Cloud (plano Hobby: 1 GB de RAM, 1 vCPU, 100 Mbps, tráfego e requisições ilimitados, pago com PIX), sem dormir e sem limite mensal de GB. O APK em `Desktop\EmmanFlix.apk` já aponta para lá. O deploy é automático a cada push em `main` (configuração em `squarecloud.app`); passo a passo, limites e renovação do PIX em [`DEPLOY-SQUARECLOUD.md`](DEPLOY-SQUARECLOUD.md).
@@ -130,7 +142,8 @@ Se o `config.json` tiver o Torrentio antigo (`https://torrentio.strem.fun/manife
 - `data/` — caches (`translations.json`, `certifications.json`) e logs (`server.out.log`/`server.err.log` quando iniciado em segundo plano).
 - `squarecloud.app` — configuração de deploy na Square Cloud (`MAIN=server.js`, `MEMORY=1024`, `SUBDOMAIN=emmanflix`, `AUTORESTART=true`).
 - `android/` — app Android: `MainActivity` (WebView), `TorrentEngine` (libtorrent4j), `LocalStreamServer` (HTTP em `127.0.0.1` com Range) e `NativeBridge` (`window.EmmanNative`); o player web (`public/js/api.js` e `player.js`) detecta a ponte e passa a usar o torrent do celular automaticamente.
-- `webos/` — app da TV LG: `app/` (app webOS autocontido, ES5, sem CDN), `package-tv.mjs` (empacotador `.ipk` em Node puro com verificação) e `tools/make-icons.ps1` (ícones e splash). Documentação em [`TV-WEBOS.md`](TV-WEBOS.md).
+- `webos/` - app da TV LG: `app/` (app webOS autocontido, ES5, sem CDN), `package-tv.mjs` (empacotador `.ipk` em Node puro com verificação) e `tools/make-icons.ps1` (ícones e splash). Documentação em [`TV-WEBOS.md`](TV-WEBOS.md).
+- `pc/` - app para Windows: `EmmanFlix.cs` (launcher em C# 5: janela própria do Edge/Chrome em modo app, inicia/encerra o `server.js` local se preciso e lê `%APPDATA%\EmmanFlix\config.txt`), `make-icon.ps1` (gera `EmmanFlix.ico`) e `build-pc.ps1` (compila com `csc.exe` e copia `EmmanFlix.exe`).
 
 ## Solução de problemas
 
