@@ -3,8 +3,8 @@
 // pontuação de "recomendada": áudio em português, reprodução direta (MP4),
 // codec H.264, 1080p/720p, mais seeds e tamanho razoável.
 
-import { api, esc, fmtBytes, icons, parseStream, posterUrl } from './api.js?v=130'
-import { openPlayer } from './player.js?v=130'
+import { api, esc, fmtBytes, icons, isNativeOffline, offlineKey, parseStream, posterUrl, toast } from './api.js?v=131'
+import { openPlayer } from './player.js?v=131'
 
 const DIRECT_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv'])
 const PT_AUDIO_RE = /dublado|dublada|portugu[eê]s|\bpt[-_ ]?br\b|\bptbr\b|\bnacional\b|bludv|dual[.\s_-]?áudio/i
@@ -180,9 +180,12 @@ export async function openStreamPicker ({ media, episode = null, season = null }
     loading: true,
     error: null,
     warnings: [],
+    offline: new Map(),
+    offlineAvailable: isNativeOffline(),
     requestId: requestId + ':' + Date.now()
   }
   const current = state
+  if (current.offlineAvailable) refreshOffline(current)
 
   overlay.addEventListener('mousedown', (event) => {
     if (event.target === overlay) closePicker()
@@ -210,6 +213,51 @@ export async function openStreamPicker ({ media, episode = null, season = null }
   if (state !== current) return
   renderList(current)
   filterInput.focus({ preventScroll: true })
+}
+
+// Lê a lista de downloads do app (aba "Baixados") para marcar no seletor de
+// fontes o que já foi baixado, o que está baixando e o que foi pausado.
+async function refreshOffline (s) {
+  try {
+    const data = await api.offlineList()
+    if (state !== s) return
+    const map = new Map()
+    const items = Array.isArray(data?.items) ? data.items : []
+    for (const it of items) {
+      if (!it || !it.infoHash) continue
+      map.set(offlineKey(it.infoHash, it.fileIdx), it)
+    }
+    s.offline = map
+    if (!s.loading && !s.error && s.parsed.length) renderList(s)
+  } catch { /* sem lista offline: o botão continua como "Baixar" */ }
+}
+
+function offlineButtonHtml (s, p, i) {
+  const dl = s.offline.get(offlineKey(p.infoHash, p.fileIdx))
+  const st = dl?.status || ''
+  let label = 'Baixar'
+  let icon = icons.download
+  let cls = ''
+  let title = 'Baixar para assistir offline (viagens, sem internet)'
+  if (st === 'completed') {
+    label = 'Baixado'
+    icon = icons.check
+    cls = 'is-done'
+    title = 'Já baixado — abra a aba “Baixados” do app'
+  } else if (st === 'downloading' || st === 'queued' || st === 'finishing') {
+    label = 'Baixando'
+    cls = 'is-busy'
+    title = 'Download em andamento — acompanhe na aba “Baixados” do app'
+  } else if (st === 'paused') {
+    label = 'Pausado'
+    cls = 'is-busy'
+    title = 'Download pausado — retome na aba “Baixados” do app'
+  } else if (st === 'error') {
+    label = 'Tentar'
+    cls = 'is-error'
+    title = 'O download falhou — toque para tentar de novo'
+  }
+  return `<button type="button" class="stream-dl ${cls}" data-dl-index="${i}" title="${esc(title)}" aria-label="${esc(`${label} — ${p.main || p.label || 'fonte'}`)}">${icon}<span>${esc(label)}</span></button>`
 }
 
 function renderChips (s) {
@@ -281,7 +329,7 @@ function renderList (s) {
       ? `<span class="tag warn" title="Arquivos muito grandes demoram mais para iniciar e podem travar em conexões lentas">${esc(fmtBytes(p._sizeBytes))} · pesado</span>`
       : ''
     const details = p.details ? `<span class="stream-detail">${esc(p.details)}</span>` : ''
-    return `
+    const itemHtml = `
       <button class="stream-item" data-index="${i}" title="Reproduzir esta fonte">
         <span class="stream-quality">${esc(p.label || 'Fonte')}</span>
         <span class="stream-main">
@@ -294,6 +342,10 @@ function renderList (s) {
         </span>
       </button>
     `
+    // Botão "Baixar" (assistir offline): só no app Android com suporte a downloads
+    // e apenas para fontes torrent. No navegador/PC/TV nada muda.
+    if (!s.offlineAvailable || !p.isTorrent || !p.infoHash) return itemHtml
+    return `<div class="stream-row">${itemHtml}${offlineButtonHtml(s, p, i)}</div>`
   }).join('')
 
   listEl.querySelectorAll('.stream-item').forEach((btn) => {
@@ -303,6 +355,86 @@ function renderList (s) {
       pickStream(s, picked)
     })
   })
+  listEl.querySelectorAll('.stream-dl').forEach((btn) => {
+    btn.addEventListener('click', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const picked = items[Number(btn.dataset.dlIndex)]
+      if (!picked) return
+      startOfflineDownload(s, picked, btn)
+    })
+  })
+}
+
+// Inicia o download offline no celular (o app salva em armazenamento interno e
+// mostra o progresso na aba "Baixados"; aqui só marcamos o estado na lista).
+async function startOfflineDownload (s, p, btn) {
+  if (btn.dataset.busy === '1' || btn.disabled) return
+  const key = offlineKey(p.infoHash, p.fileIdx)
+  const existing = s.offline.get(key)
+  if (existing) {
+    const st = existing.status
+    if (st === 'completed') {
+      toast('Este vídeo já está baixado — abra a aba “Baixados” do app.')
+      return
+    }
+    if (st === 'downloading' || st === 'queued' || st === 'finishing') {
+      toast('Download em andamento — acompanhe na aba “Baixados” do app.')
+      return
+    }
+    if (st === 'paused') {
+      toast('Download pausado — retome na aba “Baixados” do app.')
+      return
+    }
+  }
+  const media = s.media
+  const ep = s.episode
+  const raw = p.raw || {}
+  const trackers = Array.isArray(raw.sources) ? raw.sources.filter((x) => typeof x === 'string' && x.startsWith('tracker:')) : []
+  const epText = ep
+    ? `T${String(ep.season ?? s.season ?? 0).padStart(2, '0')} E${String(ep.episode ?? 0).padStart(2, '0')}${ep.title ? ' · ' + ep.title : ''}`
+    : ''
+  const body = {
+    infoHash: p.infoHash,
+    fileIdx: Number.isInteger(p.fileIdx) ? p.fileIdx : -1,
+    trackers,
+    name: p.filename || p.main || media.name || '',
+    title: media.name || p.main || 'Vídeo',
+    subtitle: epText || (media.type === 'series' ? 'Série' : 'Filme'),
+    type: media.type || 'movie',
+    mediaId: media.id || '',
+    season: ep ? (ep.season ?? s.season ?? null) : null,
+    episode: ep ? (ep.episode ?? null) : null,
+    posterUrl: posterUrl(media.poster, 'medium') || '',
+    addonName: p.addonName || '',
+    quality: p.label || '',
+    ext: p.ext || ''
+  }
+  btn.dataset.busy = '1'
+  btn.disabled = true
+  btn.classList.add('is-busy')
+  const labelEl = btn.querySelector('span')
+  const prevLabel = labelEl ? labelEl.textContent : ''
+  if (labelEl) labelEl.textContent = 'Iniciando…'
+  try {
+    const res = await api.offlineAdd(body)
+    if (state !== s) return
+    if (!res || !res.ok) throw new Error(res?.error || 'Não foi possível iniciar o download.')
+    const item = res.item || { ...body, status: 'queued', progress: 0 }
+    s.offline.set(key, item)
+    const st = item.status || 'queued'
+    if (st === 'completed') toast('Este vídeo já está baixado — abra a aba “Baixados” do app.')
+    else if (st === 'paused') toast('Download adicionado (pausado) — retome na aba “Baixados” do app.')
+    else toast('Download iniciado — acompanhe na aba “Baixados” do app.')
+    renderList(s)
+  } catch (err) {
+    if (state !== s) return
+    toast(err?.message || 'Não foi possível iniciar o download.', 'error')
+    if (labelEl) labelEl.textContent = prevLabel
+    btn.classList.remove('is-busy')
+    btn.disabled = false
+    btn.dataset.busy = ''
+  }
 }
 
 function pickStream (s, picked) {

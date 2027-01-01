@@ -9,6 +9,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
@@ -26,6 +27,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -35,9 +37,13 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import org.json.JSONObject;
 
 /**
  * EmmanFlix para Android — WebView do EmmanFlix + motor de torrent nativo (libtorrent4j).
@@ -59,8 +65,20 @@ public class MainActivity extends Activity {
     private EditText serverInput;
     private TextView setupMessage;
     private TorrentEngine torrentEngine;
+    private OfflineManager offlineManager;
     private LocalStreamServer streamServer;
     private NativeBridge nativeBridge;
+    private View downloadsPanel;
+    private DownloadsPanel offlinePanel;
+    private View tabApp;
+    private View tabDownloads;
+    private ImageView tabAppIcon;
+    private ImageView tabDownloadsIcon;
+    private TextView tabAppLabel;
+    private TextView tabDownloadsLabel;
+    private int activeTab = 0;
+    private WebView offlinePlayerView;
+    private OfflinePlayerBridge offlinePlayerBridge;
     private FrameLayout fullscreenContainer;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
@@ -110,6 +128,8 @@ public class MainActivity extends Activity {
             return false;
         });
 
+        setupTabs();
+
         // Relatório da execução anterior (exceção Java ou fechamento sem aviso) aparece
         // ANTES de carregar a página e o motor nativo: se o app fechar de novo, o aviso
         // já foi visto e deu tempo de copiar o diagnóstico.
@@ -121,7 +141,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Sobe a interface: WebView configurada, motor nativo (ou não) e a página inicial. */
+    /** Sobe a interface: WebView configurada, motor nativo (ou não), downloads offline e a página inicial. */
     private void startApp(boolean compatibleMode) {
         this.compatibleMode = compatibleMode;
         Diag.log("app", "início da interface (modo compatível=" + compatibleMode + ")");
@@ -130,9 +150,232 @@ public class MainActivity extends Activity {
             return;
         }
         configureWebView();
-        if (!compatibleMode) startTorrentEngine();
-        else Diag.log("app", "motor nativo desativado nesta execução (modo compatível)");
+        setupNative(compatibleMode);
+        selectTab(0);
         loadHome();
+    }
+
+    /** Prepara as abas nativas (EmmanFlix | Baixados) e a tela de downloads offline. */
+    private void setupTabs() {
+        downloadsPanel = findViewById(R.id.downloadsPanel);
+        tabApp = findViewById(R.id.tabApp);
+        tabDownloads = findViewById(R.id.tabDownloads);
+        tabAppIcon = findViewById(R.id.tabAppIcon);
+        tabDownloadsIcon = findViewById(R.id.tabDownloadsIcon);
+        tabAppLabel = findViewById(R.id.tabAppLabel);
+        tabDownloadsLabel = findViewById(R.id.tabDownloadsLabel);
+        tabApp.setOnClickListener(v -> selectTab(0));
+        tabDownloads.setOnClickListener(v -> selectTab(1));
+        try {
+            getLayoutInflater().inflate(R.layout.view_downloads, (ViewGroup) downloadsPanel, true);
+            LinearLayout list = downloadsPanel.findViewById(R.id.downloadsList);
+            TextView empty = downloadsPanel.findViewById(R.id.downloadsEmpty);
+            TextView summary = downloadsPanel.findViewById(R.id.downloadsSummary);
+            offlinePanel = new DownloadsPanel(this, null, this::openOfflinePlayer, list, empty, summary);
+        } catch (Throwable t) {
+            Diag.log("offline", "falha ao montar a aba Baixados: " + t);
+            offlinePanel = null;
+        }
+        updateTabs();
+    }
+
+    /** Troca de aba: 0 = EmmanFlix (WebView), 1 = Baixados (lista nativa offline). */
+    private void selectTab(int tab) {
+        activeTab = tab;
+        if (downloadsPanel != null) {
+            downloadsPanel.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        }
+        if (tab == 1) {
+            hideKeyboard();
+            pauseWebMedia();
+            if (offlinePanel != null) offlinePanel.setActive(true);
+        } else {
+            if (offlinePanel != null) offlinePanel.setActive(false);
+        }
+        updateTabs();
+    }
+
+    /** Pausa qualquer vídeo/áudio tocando na página do EmmanFlix ao trocar de aba. */
+    private void pauseWebMedia() {
+        if (webView == null) return;
+        try {
+            webView.evaluateJavascript(
+                    "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){try{if(!m.paused)m.pause();}catch(e){}});}catch(e){}})();",
+                    null);
+        } catch (Throwable ignore) { }
+    }
+
+    private void updateTabs() {
+        int active = getResources().getColor(R.color.accent);
+        int inactive = Color.parseColor("#7F828D");
+        boolean appSel = activeTab == 0;
+        if (tabAppIcon != null) tabAppIcon.setColorFilter(appSel ? active : inactive);
+        if (tabDownloadsIcon != null) tabDownloadsIcon.setColorFilter(appSel ? inactive : active);
+        if (tabAppLabel != null) {
+            tabAppLabel.setTextColor(appSel ? active : inactive);
+            tabAppLabel.setSelected(appSel);
+        }
+        if (tabDownloadsLabel != null) {
+            tabDownloadsLabel.setTextColor(appSel ? inactive : active);
+            tabDownloadsLabel.setSelected(!appSel);
+        }
+    }
+
+    /**
+     * Cria uma WebView dedicada ao player offline (página local servida em
+     * 127.0.0.1 pelo LocalStreamServer) e a coloca em tela cheia sobre o app.
+     * A reprodução fica 100% no celular: o arquivo já está na pasta offline/.
+     */
+    private void openOfflinePlayer(final String id) {
+        if (offlineManager == null || streamServer == null) {
+            Toast.makeText(this, R.string.offline_player_unavailable, Toast.LENGTH_LONG).show();
+            return;
+        }
+        JSONObject item = offlineManager.playerItem(id, streamServer.baseUrl());
+        if (item == null) {
+            Toast.makeText(this, R.string.offline_missing, Toast.LENGTH_LONG).show();
+            if (offlinePanel != null) offlinePanel.refresh(true);
+            return;
+        }
+        closeOfflinePlayer();
+        try {
+            WebView wv = new WebView(this);
+            WebSettings s = wv.getSettings();
+            s.setJavaScriptEnabled(true);
+            s.setDomStorageEnabled(true);
+            s.setMediaPlaybackRequiresUserGesture(false);
+            s.setAllowFileAccess(false);
+            s.setAllowContentAccess(false);
+            s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            s.setUserAgentString(s.getUserAgentString() + " EmmanFlixOffline/1.0");
+            wv.setBackgroundColor(Color.BLACK);
+            wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            wv.setVerticalScrollBarEnabled(false);
+            wv.setHorizontalScrollBarEnabled(false);
+            offlinePlayerBridge = new OfflinePlayerBridge(id);
+            wv.addJavascriptInterface(offlinePlayerBridge, "OfflineNative");
+            wv.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    return true; // o player offline não navega para fora da página local
+                }
+
+                @Override
+                @SuppressWarnings("deprecation")
+                public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                    return true;
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    Diag.log("offline", "player carregado " + id);
+                }
+
+                @Override
+                public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                    if (request != null && request.isForMainFrame()) {
+                        Diag.log("offline", "erro ao carregar o player: "
+                                + (error != null ? error.getErrorCode() + " " + error.getDescription() : "?"));
+                    }
+                }
+
+                @Override
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    Diag.log("offline", "processo de renderização do player encerrado (crash="
+                            + (detail != null && detail.didCrash()) + ")");
+                    if (view == offlinePlayerView) closeOfflinePlayer();
+                    return true;
+                }
+            });
+            wv.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onConsoleMessage(ConsoleMessage m) {
+                    if (m != null) {
+                        String level = m.messageLevel() != null ? m.messageLevel().name() : "?";
+                        Diag.log("offline-js", level + " " + m.message() + " (" + m.lineNumber() + ")");
+                    }
+                    return true;
+                }
+            });
+            offlinePlayerView = wv;
+            root.addView(wv, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            applyImmersive(true);
+            try {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            } catch (Throwable ignore) { }
+            wv.loadUrl(streamServer.baseUrl() + "/offline/player.html?id=" + id);
+            Diag.log("offline", "abrindo player offline " + id + " (" + item.optString("title", "") + ")");
+        } catch (Throwable t) {
+            Diag.log("offline", "falha ao abrir o player offline: " + t);
+            closeOfflinePlayer();
+            Toast.makeText(this, R.string.offline_player_unavailable, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Fecha a WebView do player offline (salva o progresso antes; a página cuida disso). */
+    private void closeOfflinePlayer() {
+        if (offlinePlayerView == null) return;
+        WebView wv = offlinePlayerView;
+        offlinePlayerView = null;
+        offlinePlayerBridge = null;
+        try { wv.loadUrl("about:blank"); } catch (Throwable ignore) { }
+        try {
+            ViewGroup parent = (ViewGroup) wv.getParent();
+            if (parent != null) parent.removeView(wv);
+        } catch (Throwable ignore) { }
+        try { wv.removeJavascriptInterface("OfflineNative"); } catch (Throwable ignore) { }
+        try { wv.stopLoading(); } catch (Throwable ignore) { }
+        try { wv.destroy(); } catch (Throwable ignore) { }
+        try { applyImmersive(false); } catch (Throwable ignore) { }
+        try {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        } catch (Throwable ignore) { }
+        Diag.log("offline", "player fechado");
+        if (offlinePanel != null && activeTab == 1) offlinePanel.refresh(true);
+    }
+
+    /** Ponte JS do player offline: dados do item, progresso salvo e botão voltar. */
+    private final class OfflinePlayerBridge {
+        private final String id;
+
+        OfflinePlayerBridge(String id) {
+            this.id = id;
+        }
+
+        @JavascriptInterface
+        public String getItem() {
+            try {
+                if (offlineManager == null || streamServer == null) return "{}";
+                JSONObject o = offlineManager.playerItem(id, streamServer.baseUrl());
+                return o != null ? o.toString() : "{}";
+            } catch (Throwable t) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public void saveProgress(double pos, double dur, boolean finished) {
+            try {
+                if (offlineManager == null) return;
+                JSONObject data = new JSONObject();
+                data.put("id", id);
+                data.put("pos", pos);
+                data.put("dur", dur);
+                data.put("finished", finished);
+                offlineManager.saveProgress(data);
+            } catch (Throwable ignore) { }
+        }
+
+        @JavascriptInterface
+        public void close() {
+            runOnUiThread(() -> closeOfflinePlayer());
+        }
+
+        @JavascriptInterface
+        public void log(String message) {
+            Diag.log("offline-player", message == null ? "" : message);
+        }
     }
 
     /**
@@ -194,7 +437,7 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.3.2");
+        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.4.0");
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -238,22 +481,36 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Sobe o motor de torrent nativo e o servidor HTTP local e expõe a ponte
-     * window.EmmanNative para o player web. Qualquer falha aqui apenas desativa
-     * o método 2: o player continua funcionando com o torrent do servidor.
+     * Sobe o servidor HTTP local, o gerenciador de downloads offline e (fora do modo
+     * compatível) o motor de torrent nativo, e expõe a ponte window.EmmanNative para
+     * o player web. O servidor local e a aba "Baixados" continuam funcionando mesmo
+     * sem o motor nativo (os vídeos já baixados podem ser assistidos offline).
      */
-    private void startTorrentEngine() {
+    private void setupNative(boolean compatibleMode) {
         try {
-            torrentEngine = new TorrentEngine(this);
-            streamServer = new LocalStreamServer(torrentEngine);
+            if (!compatibleMode) {
+                torrentEngine = new TorrentEngine(this);
+                torrentEngine.setForeground(true);
+            } else {
+                torrentEngine = null;
+                Diag.log("app", "motor nativo desativado nesta execução (modo compatível)");
+            }
+            offlineManager = new OfflineManager(this, torrentEngine);
+            streamServer = new LocalStreamServer(this, torrentEngine, offlineManager);
             streamServer.start();
-            nativeBridge = new NativeBridge(torrentEngine, streamServer);
-            webView.addJavascriptInterface(nativeBridge, "EmmanNative");
-            torrentEngine.setForeground(true);
-            torrentEngine.startAsync();
-            Diag.log("engine", "motor nativo solicitado; porta local " + streamServer.port());
+            nativeBridge = new NativeBridge(torrentEngine, offlineManager, streamServer);
+            if (webView != null) {
+                webView.addJavascriptInterface(nativeBridge, "EmmanNative");
+            }
+            if (offlinePanel != null) offlinePanel.bindOffline(offlineManager);
+            if (torrentEngine != null) {
+                torrentEngine.startAsync();
+                offlineManager.loadAndResume();
+            }
+            Diag.log("engine", "servidor local na porta " + streamServer.port()
+                    + (torrentEngine != null ? "; motor nativo solicitado" : "; modo sem motor nativo"));
         } catch (Throwable t) {
-            Diag.log("engine", "falha ao preparar o motor nativo: " + t);
+            Diag.log("engine", "falha ao preparar o motor/servidor local: " + t);
             if (streamServer != null) {
                 try { streamServer.stop(); } catch (Throwable ignore) { }
             }
@@ -263,6 +520,10 @@ public class MainActivity extends Activity {
             torrentEngine = null;
             streamServer = null;
             nativeBridge = null;
+            if (offlineManager != null) {
+                offlineManager = null;
+                if (offlinePanel != null) offlinePanel.bindOffline(null);
+            }
         }
     }
 
@@ -294,7 +555,7 @@ public class MainActivity extends Activity {
                 return;
             }
             configureWebView();
-            if (!compatibleMode && torrentEngine == null) startTorrentEngine();
+            if (offlineManager == null) setupNative(compatibleMode);
         }
         pageError = false;
         hideSetup();
@@ -572,8 +833,16 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (offlinePlayerView != null) {
+            closeOfflinePlayer();
+            return;
+        }
         if (customView != null) {
             chromeClient.onHideCustomView();
+            return;
+        }
+        if (activeTab == 1) {
+            selectTab(0);
             return;
         }
         if (setupPanel.getVisibility() == View.VISIBLE) {
@@ -623,12 +892,19 @@ public class MainActivity extends Activity {
             webView.onResume();
             webView.resumeTimers();
         }
+        if (offlinePlayerView != null) {
+            offlinePlayerView.onResume();
+            offlinePlayerView.resumeTimers();
+        }
     }
 
     @Override
     protected void onPause() {
         if (webView != null) {
             webView.onPause();
+        }
+        if (offlinePlayerView != null) {
+            offlinePlayerView.onPause();
         }
         super.onPause();
     }
@@ -638,6 +914,10 @@ public class MainActivity extends Activity {
         Diag.log("app", "onDestroy");
         Diag.markCleanExit();
         handler.removeCallbacksAndMessages(null);
+        try { closeOfflinePlayer(); } catch (Throwable ignore) { }
+        if (offlinePanel != null) {
+            try { offlinePanel.detach(); } catch (Throwable ignore) { }
+        }
         if (streamServer != null) {
             try { streamServer.stop(); } catch (Throwable ignore) { }
             streamServer = null;

@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>EmmanFlix — Assistir offline</title>
+<style>
+  :root {
+    --bg: #0A0A0D;
+    --surface: #131317;
+    --text: #F5F5F7;
+    --muted: #A3A6B0;
+    --accent: #EF3B43;
+    --line: #26262F;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    overflow: hidden;
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    min-height: 46px;
+    background: #0D0D12;
+    border-bottom: 1px solid var(--line);
+    position: relative;
+    z-index: 5;
+  }
+  #backBtn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 34px;
+    padding: 0 12px 0 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: #17171E;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  #backBtn:active { background: #23232D; }
+  #backBtn svg { width: 16px; height: 16px; display: block; }
+  .titles {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.2;
+  }
+  #title {
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #subtitle {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 1px;
+  }
+  #offlineBadge {
+    flex: 0 0 auto;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    font-weight: 700;
+    color: var(--accent);
+    border: 1px solid rgba(239, 59, 67, 0.45);
+    border-radius: 999px;
+    padding: 3px 8px;
+  }
+  #stage {
+    flex: 1 1 auto;
+    position: relative;
+    min-height: 0;
+    background: #000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #video {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    background: #000;
+    outline: none;
+    display: block;
+  }
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 22px;
+    background: rgba(10, 10, 13, 0.86);
+    z-index: 3;
+  }
+  .overlay.hidden { display: none; }
+  .spinner {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 3px solid #2A2A33;
+    border-top-color: var(--accent);
+    animation: spin 0.9s linear infinite;
+    margin-bottom: 12px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .overlay-title {
+    font-size: 15px;
+    font-weight: 700;
+    margin-bottom: 6px;
+  }
+  .overlay-text {
+    font-size: 13px;
+    color: var(--muted);
+    max-width: 520px;
+    line-height: 1.45;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .overlay button {
+    margin-top: 16px;
+    height: 38px;
+    padding: 0 18px;
+    border-radius: 9px;
+    border: 0;
+    background: var(--accent);
+    color: #0A0A0D;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  #resumeToast {
+    position: absolute;
+    left: 50%;
+    bottom: 56px;
+    transform: translateX(-50%);
+    background: rgba(19, 19, 23, 0.92);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: 12px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    z-index: 4;
+    opacity: 0;
+    transition: opacity 0.25s ease;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  #resumeToast.show { opacity: 1; }
+</style>
+</head>
+<body>
+  <header>
+    <button id="backBtn" type="button" aria-label="Voltar para Baixados">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M15 5l-7 7 7 7"></path>
+      </svg>
+      <span>Voltar</span>
+    </button>
+    <div class="titles">
+      <div id="title">Assistindo offline</div>
+      <div id="subtitle"></div>
+    </div>
+    <div id="offlineBadge">OFFLINE</div>
+  </header>
+
+  <div id="stage">
+    <video id="video" controls playsinline webkit-playsinline preload="metadata" poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>
+    <div id="resumeToast"></div>
+
+    <div id="loadingOverlay" class="overlay">
+      <div class="spinner"></div>
+      <div class="overlay-title">Abrindo vídeo…</div>
+      <div class="overlay-text" id="loadingText">Preparando a reprodução no aparelho.</div>
+    </div>
+
+    <div id="errorOverlay" class="overlay hidden">
+      <div class="overlay-title" id="errorTitle">Não foi possível reproduzir</div>
+      <div class="overlay-text" id="errorText"></div>
+      <button id="errorBackBtn" type="button">Voltar</button>
+    </div>
+  </div>
+
+<script>
+(function () {
+  'use strict';
+
+  var bridge = window.OfflineNative || null;
+  var video = document.getElementById('video');
+  var titleEl = document.getElementById('title');
+  var subtitleEl = document.getElementById('subtitle');
+  var loadingOverlay = document.getElementById('loadingOverlay');
+  var loadingText = document.getElementById('loadingText');
+  var errorOverlay = document.getElementById('errorOverlay');
+  var errorTitle = document.getElementById('errorTitle');
+  var errorText = document.getElementById('errorText');
+  var resumeToast = document.getElementById('resumeToast');
+  var backBtn = document.getElementById('backBtn');
+  var errorBackBtn = document.getElementById('errorBackBtn');
+
+  var item = null;
+  var started = false;
+  var startPos = 0;
+  var duration = 0;
+  var lastSaved = 0;
+  var finished = false;
+  var hideToastTimer = null;
+  var saveTimer = null;
+  var lastPos = 0;
+
+  function log(msg) {
+    try {
+      if (bridge && typeof bridge.log === 'function') bridge.log(String(msg));
+    } catch (e) { /* ignora */ }
+  }
+
+  function getItemJson() {
+    try {
+      if (bridge && typeof bridge.getItem === 'function') return bridge.getItem();
+    } catch (e) {
+      log('getItem falhou: ' + e);
+    }
+    return '';
+  }
+
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
+    var h = Math.floor(sec / 3600);
+    var m = Math.floor((sec % 3600) / 60);
+    var s = sec % 60;
+    var mm = (m < 10 ? '0' : '') + m;
+    var ss = (s < 10 ? '0' : '') + s;
+    return h > 0 ? (h + ':' + mm + ':' + ss) : (mm + ':' + ss);
+  }
+
+  function showError(title, text) {
+    loadingOverlay.classList.add('hidden');
+    errorTitle.textContent = title || 'Não foi possível reproduzir';
+    errorText.textContent = text || '';
+    errorOverlay.classList.remove('hidden');
+    try { video.pause(); } catch (e) { /* ignora */ }
+  }
+
+  function showLoading(text) {
+    errorOverlay.classList.add('hidden');
+    if (text) loadingText.textContent = text;
+    loadingOverlay.classList.remove('hidden');
+  }
+
+  function showToast(text) {
+    if (!resumeToast) return;
+    resumeToast.textContent = text;
+    resumeToast.classList.add('show');
+    if (hideToastTimer) clearTimeout(hideToastTimer);
+    hideToastTimer = setTimeout(function () {
+      resumeToast.classList.remove('show');
+    }, 2600);
+  }
+
+  function goBack() {
+    saveProgress(false);
+    try {
+      if (bridge && typeof bridge.close === 'function') {
+        bridge.close();
+        return;
+      }
+    } catch (e) {
+      log('close falhou: ' + e);
+    }
+    try { window.close(); } catch (e2) { /* ignora */ }
+  }
+
+  function saveProgress(isFinished) {
+    if (!bridge || typeof bridge.saveProgress !== 'function') return;
+    var pos = 0;
+    try { pos = Number(video.currentTime) || 0; } catch (e) { pos = 0; }
+    var dur = 0;
+    try { dur = Number(video.duration) || duration || 0; } catch (e2) { dur = duration || 0; }
+    if (!isFinite(pos) || pos < 0) pos = 0;
+    if (!isFinite(dur) || dur < 0) dur = 0;
+    var done = !!isFinished || finished;
+    if (!done && dur > 0 && pos >= dur - 1) done = true;
+    lastSaved = Date.now();
+    lastPos = pos;
+    try {
+      bridge.saveProgress(pos, dur, done);
+    } catch (e3) {
+      log('saveProgress falhou: ' + e3);
+    }
+  }
+
+  function hideLoading() {
+    loadingOverlay.classList.add('hidden');
+  }
+
+  function setupTracks(subs) {
+    if (!subs || !subs.length) return;
+    var preferred = null;
+    var first = null;
+    for (var i = 0; i < subs.length; i++) {
+      var s = subs[i];
+      if (!s || !s.url) continue;
+      try {
+        var track = document.createElement('track');
+        track.kind = 'subtitles';
+        track.label = s.label || ('Legenda ' + (i + 1));
+        track.srclang = s.lang || 'und';
+        track.src = s.url;
+        video.appendChild(track);
+        if (!first) first = track;
+        var lang = String(s.lang || '').toLowerCase();
+        if (!preferred && (lang === 'pt-br' || lang === 'pt')) preferred = track;
+      } catch (e) {
+        log('legenda falhou: ' + e);
+      }
+    }
+    var chosen = preferred || first;
+    if (chosen) {
+      try { chosen.default = true; } catch (e2) { /* ignora */ }
+    }
+  }
+
+  function onMeta() {
+    duration = Number(video.duration) || 0;
+    if (!isFinite(duration)) duration = 0;
+    if (!started) {
+      started = true;
+      var resumeAt = Number(item && item.posSec) || 0;
+      var wasFinished = !!(item && item.finished);
+      // Retoma só se parou no meio (mais de 15s assistidos e longe do final);
+      // se já tinha terminado ou parou nos créditos, começa do início.
+      if (!wasFinished && resumeAt > 15 && (duration <= 0 || resumeAt < duration - 15)) {
+        try {
+          video.currentTime = resumeAt;
+          startPos = resumeAt;
+          showToast('Retomando de ' + fmtTime(resumeAt));
+        } catch (e) {
+          log('não retomou: ' + e);
+        }
+      }
+      try {
+        var p = video.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(function (err) {
+            // autoplay bloqueado: o usuário toca no play dos controles
+            log('autoplay bloqueado: ' + (err && err.message ? err.message : err));
+            hideLoading();
+          });
+        }
+      } catch (e2) { /* controles ficam disponíveis */ }
+    }
+  }
+
+  function onVideoError() {
+    var code = 0;
+    try { code = video.error ? video.error.code : 0; } catch (e) { code = 0; }
+    var msg = 'O player do aparelho não conseguiu reproduzir este arquivo (codec/contêiner incompatível).';
+    if (code === 2) {
+      msg = 'Ocorreu uma falha de rede ao ler o arquivo baixado. Volte e tente abrir novamente.';
+    } else if (code === 3) {
+      msg = 'O arquivo baixado parece estar corrompido ou incompleto. Exclua este download e baixe novamente.';
+    } else if (code === 4) {
+      msg = 'O player do aparelho não conseguiu reproduzir este arquivo (codec/contêiner incompatível). Baixe uma fonte em MP4 (H.264/AAC) para assistir offline.';
+    }
+    log('erro de vídeo code=' + code + ' src=' + (item && item.ext ? item.ext : '?'));
+    showError('Não foi possível reproduzir', msg);
+    saveProgress(false);
+  }
+
+  function setup() {
+    if (!bridge) {
+      showError('Abra pelo app', 'Esta tela funciona dentro do app EmmanFlix, na aba Baixados.');
+      return;
+    }
+    var raw = getItemJson();
+    if (!raw) {
+      showError('Vídeo não encontrado', 'Volte para a aba Baixados e tente abrir novamente.');
+      return;
+    }
+    try {
+      item = JSON.parse(raw);
+    } catch (e) {
+      showError('Vídeo não encontrado', 'Não foi possível ler os dados do download.');
+      return;
+    }
+    if (!item || !item.streamUrl) {
+      showError('Vídeo não encontrado', 'O arquivo baixado não está mais disponível no celular.');
+      return;
+    }
+
+    titleEl.textContent = item.title || 'Assistindo offline';
+    var sub = item.subtitle || '';
+    if (item.ext) sub = sub ? (sub + ' · ' + String(item.ext).toUpperCase()) : String(item.ext).toUpperCase();
+    subtitleEl.textContent = sub;
+
+    setupTracks(item.subs);
+    video.addEventListener('loadedmetadata', onMeta);
+    video.addEventListener('durationchange', function () {
+      var d = Number(video.duration) || 0;
+      if (isFinite(d) && d > 0) duration = d;
+    });
+    video.addEventListener('canplay', function () {
+      hideLoading();
+      if (!started) onMeta();
+    });
+    video.addEventListener('playing', hideLoading);
+    video.addEventListener('waiting', function () {
+      if (!errorOverlay.classList.contains('hidden')) return;
+      if (loadingOverlay.classList.contains('hidden')) showLoading('Carregando…');
+    });
+    video.addEventListener('error', onVideoError);
+    video.addEventListener('pause', function () {
+      if (!video.ended) saveProgress(false);
+    });
+    video.addEventListener('ended', function () {
+      finished = true;
+      hideLoading();
+      saveProgress(true);
+    });
+    video.addEventListener('timeupdate', function () {
+      if (hideToastTimer === null && resumeToast) resumeToast.classList.remove('show');
+      // salva a cada 5 segundos de reprodução
+      if (!video.paused && !video.ended && Date.now() - lastSaved >= 5000) {
+        saveProgress(false);
+      }
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) saveProgress(false);
+    });
+    window.addEventListener('pagehide', function () { saveProgress(false); });
+    window.addEventListener('beforeunload', function () { saveProgress(false); });
+
+    saveTimer = setInterval(function () {
+      if (!video.paused && !video.ended) saveProgress(false);
+    }, 5000);
+
+    video.src = item.streamUrl;
+    try { video.load(); } catch (e2) { /* ignora */ }
+
+    // Se em 12s nada começou a tocar, mostra uma dica (o arquivo ainda pode
+    // estar sendo lido do armazenamento do aparelho).
+    setTimeout(function () {
+      if (!started && errorOverlay.classList.contains('hidden')) {
+        showLoading('O vídeo está demorando para abrir. Aguarde ou toque em Voltar e tente novamente.');
+      }
+    }, 12000);
+
+    log('aberto: ' + (item.title || '') + ' ext=' + (item.ext || '')
+      + ' subs=' + (item.subs ? item.subs.length : 0)
+      + ' pos=' + (Number(item.posSec) || 0).toFixed(1));
+  }
+
+  backBtn.addEventListener('click', goBack);
+  errorBackBtn.addEventListener('click', goBack);
+
+  // Alguns WebViews disparam o "back" do Android como history.back(); mantém o app no comando.
+  window.addEventListener('popstate', function () {
+    saveProgress(false);
+  });
+
+  setup();
+})();
+</script>
+</body>
+</html>

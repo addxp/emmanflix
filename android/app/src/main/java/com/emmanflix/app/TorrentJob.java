@@ -55,6 +55,21 @@ final class TorrentJob {
     volatile int uploadSpeed;
     long lastAccess = System.currentTimeMillis();
 
+    // ----- download para assistir offline (persistente, não some ao fechar o player) -----
+    volatile boolean offline;
+    volatile String offlineId;
+    /** Pasta da entrada em offline/<id> (metadados, pôster e legendas ficam aqui; o torrent em files/). */
+    volatile File offlineBaseDir;
+    volatile String offlineState = "queued";
+    volatile boolean offlinePaused;
+    volatile boolean offlineErrorReported;
+    volatile boolean offlineResolvedReported;
+    volatile boolean offlineFinalizing;
+    volatile long offlineDone;
+    volatile long offlineSpeed;
+    volatile int offlinePeers;
+    volatile int[] offlineSubIdx = new int[0];
+
     /** Serializa a resolução dos metadados (ticker x polling x servidor local). */
     final Object metaLock = new Object();
 

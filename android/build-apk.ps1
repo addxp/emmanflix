@@ -42,7 +42,7 @@ New-Item -ItemType Directory -Force (Join-Path $build 'gen'), (Join-Path $build 
 & "$bt\aapt2.exe" compile --dir (Join-Path $src 'res') -o (Join-Path $build 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile falhou' }
 
-& "$bt\aapt2.exe" link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $src 'AndroidManifest.xml') -R (Join-Path $build 'res.zip') --java (Join-Path $build 'gen') --min-sdk-version 24 --target-sdk-version 34 --version-code 7 --version-name 1.3.2 --auto-add-overlay
+& "$bt\aapt2.exe" link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $src 'AndroidManifest.xml') -R (Join-Path $build 'res.zip') -A (Join-Path $src 'assets') --java (Join-Path $build 'gen') --min-sdk-version 24 --target-sdk-version 34 --version-code 8 --version-name 1.4.0 --auto-add-overlay
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link falhou' }
 
 $javaFiles = @()

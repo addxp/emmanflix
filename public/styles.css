@@ -962,6 +962,25 @@ img { display: block; max-width: 100%; }
 }
 .stream-go svg { width: 12px; height: 12px; fill: #fff; margin-left: 1px; }
 .stream-item:hover .stream-go { opacity: 1; background: var(--accent); }
+/* Fonte + botão de baixar para assistir offline (só aparece no app Android) */
+.stream-row { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
+.stream-row .stream-item { flex: 1 1 auto; min-width: 0; width: auto; }
+.stream-dl {
+  flex: 0 0 auto; width: 76px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  padding: 8px 4px; border-radius: 8px;
+  border: 1px solid var(--line); background: #16161c;
+  color: #e8e9ee; font-family: inherit; font-size: 11px; font-weight: 700; line-height: 1.1;
+  text-align: center; cursor: pointer;
+  transition: background 0.16s, border-color 0.16s, color 0.16s, opacity 0.16s;
+}
+.stream-dl svg { width: 17px; height: 17px; fill: currentColor; display: block; }
+.stream-dl:hover:not(:disabled) { background: #1d1d25; border-color: rgba(239, 59, 67, 0.65); color: #fff; }
+.stream-dl:disabled { cursor: default; opacity: 0.72; }
+.stream-dl.is-busy { color: #ffb054; border-color: rgba(255, 180, 84, 0.45); background: rgba(255, 180, 84, 0.08); }
+.stream-dl.is-done { color: #8ff0bd; border-color: rgba(61, 220, 151, 0.45); background: rgba(61, 220, 151, 0.1); }
+.stream-dl.is-done:hover:not(:disabled) { border-color: rgba(61, 220, 151, 0.7); }
+.stream-dl.is-error { color: #ffa6a6; border-color: rgba(255, 107, 107, 0.45); background: rgba(255, 107, 107, 0.08); }
 .stream-list .empty { margin: 0; }
 .stream-skeleton {
   display: flex; align-items: center; gap: 13px;
@@ -1244,6 +1263,8 @@ img { display: block; max-width: 100%; }
   .lib-actions { padding-left: 0; width: 100%; }
   .lib-actions .btn { flex: 1; }
   .stream-quality { min-width: 54px; font-size: 10.5px; padding: 6px 5px; }
+  .stream-dl { width: 66px; font-size: 10.5px; }
+  .stream-dl svg { width: 16px; height: 16px; }
   .picker-poster { width: 40px; height: 60px; flex-basis: 40px; }
   .modal-head h3 { font-size: 17px; }
   .stream-count { font-size: 12px; }

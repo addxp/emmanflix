@@ -9,21 +9,25 @@ import java.util.Locale;
 /**
  * Ponte JavaScript &lt;-&gt; motor torrent nativo, exposta à página do EmmanFlix
  * como {@code window.EmmanNative}. Quando ela existe, o player web passa a
- * pedir o torrent ao celular em vez do servidor.
+ * pedir o torrent ao celular em vez do servidor. Também expõe os downloads
+ * para assistir offline (aba "Baixados" do app).
  */
 public final class NativeBridge {
     static final String VERSION = "native-torrent-1";
 
-    private final TorrentEngine engine;
+    private final TorrentEngine engine; // null no modo sem motor nativo
+    private final OfflineManager offline;
     private final LocalStreamServer server;
 
-    NativeBridge(TorrentEngine engine, LocalStreamServer server) {
+    NativeBridge(TorrentEngine engine, OfflineManager offline, LocalStreamServer server) {
         this.engine = engine;
+        this.offline = offline;
         this.server = server;
     }
 
     @JavascriptInterface
     public String version() {
+        if (engine == null) return "";
         return engine.isAvailable() ? VERSION : "";
     }
 
@@ -32,11 +36,12 @@ public final class NativeBridge {
         try {
             JSONObject o = new JSONObject();
             o.put("version", VERSION);
-            o.put("network", engine.networkType());
+            o.put("network", engine != null ? engine.networkType() : "unknown");
             o.put("port", server.port());
             o.put("uploadLimitKbps", 64);
             o.put("lookaheadWifiMb", 96);
             o.put("lookaheadMobileMb", 48);
+            o.put("offline", offline != null && engine != null);
             return o.toString();
         } catch (Throwable t) {
             return "{}";
@@ -45,6 +50,9 @@ public final class NativeBridge {
 
     @JavascriptInterface
     public String addTorrent(String bodyJson) {
+        if (engine == null) {
+            return "{\"ready\":false,\"error\":\"Motor torrent nativo desativado nesta execução.\",\"engine\":\"native\"}";
+        }
         try {
             JSONObject body = new JSONObject(bodyJson == null || bodyJson.isEmpty() ? "{}" : bodyJson);
             Diag.log("bridge", "addTorrent " + body.optString("infoHash", "").substring(0, Math.min(8, body.optString("infoHash", "").length())));
@@ -66,6 +74,9 @@ public final class NativeBridge {
 
     @JavascriptInterface
     public String torrentStatus(String infoHash) {
+        if (engine == null) {
+            return "{\"ready\":false,\"error\":\"Motor torrent nativo desativado nesta execução.\",\"engine\":\"native\"}";
+        }
         try {
             String hash = infoHash == null ? "" : infoHash.trim().toLowerCase(Locale.US);
             TorrentJob job = engine.getJob(hash);
@@ -85,6 +96,7 @@ public final class NativeBridge {
 
     @JavascriptInterface
     public void removeTorrent(String infoHash) {
+        if (engine == null) return;
         try {
             engine.remove(infoHash);
         } catch (Throwable ignore) { /* ignora */ }
@@ -92,9 +104,94 @@ public final class NativeBridge {
 
     @JavascriptInterface
     public String streamBase(String infoHash) {
+        if (engine == null) return "";
         String h = infoHash == null ? "" : infoHash.trim().toLowerCase(Locale.US);
         if (!h.matches("[a-f0-9]{40}")) return "";
         return server.baseUrl(h);
+    }
+
+    // ------------------------------------------------------------------
+    // Downloads para assistir offline
+    // ------------------------------------------------------------------
+
+    /** "offline-1" quando o app sabe baixar para assistir offline; "" caso contrário. */
+    @JavascriptInterface
+    public String offlineVersion() {
+        return (offline != null && engine != null) ? OfflineManager.VERSION : "";
+    }
+
+    @JavascriptInterface
+    public String offlineAdd(String bodyJson) {
+        try {
+            JSONObject body = new JSONObject(bodyJson == null || bodyJson.isEmpty() ? "{}" : bodyJson);
+            String hash = body.optString("infoHash", "");
+            Diag.log("bridge", "offlineAdd " + hash.substring(0, Math.min(8, hash.length()))
+                    + " fileIdx=" + body.optInt("fileIdx", -1));
+            if (offline == null) return offlineError("Downloads indisponíveis neste aparelho.");
+            return offline.add(body).toString();
+        } catch (Throwable t) {
+            Diag.log("bridge", "offlineAdd falhou: " + t);
+            return offlineError("Não foi possível baixar: " + safeMessage(t));
+        }
+    }
+
+    @JavascriptInterface
+    public String offlineList() {
+        try {
+            if (offline == null) {
+                JSONObject o = new JSONObject();
+                o.put("items", new org.json.JSONArray());
+                o.put("freeBytes", 0);
+                o.put("engine", false);
+                return o.toString();
+            }
+            return offline.listJson().toString();
+        } catch (Throwable t) {
+            return "{\"items\":[],\"freeBytes\":0,\"engine\":false}";
+        }
+    }
+
+    @JavascriptInterface
+    public String offlinePause(String id) {
+        try {
+            return offline != null ? offline.pause(sanitizeId(id)).toString() : offlineError("Downloads indisponíveis.");
+        } catch (Throwable t) {
+            return offlineError("Falha ao pausar: " + safeMessage(t));
+        }
+    }
+
+    @JavascriptInterface
+    public String offlineResume(String id) {
+        try {
+            return offline != null ? offline.resume(sanitizeId(id)).toString() : offlineError("Downloads indisponíveis.");
+        } catch (Throwable t) {
+            return offlineError("Falha ao retomar: " + safeMessage(t));
+        }
+    }
+
+    @JavascriptInterface
+    public String offlineRemove(String id) {
+        try {
+            return offline != null ? offline.remove(sanitizeId(id)).toString() : offlineError("Downloads indisponíveis.");
+        } catch (Throwable t) {
+            return offlineError("Falha ao excluir: " + safeMessage(t));
+        }
+    }
+
+    private static String sanitizeId(String id) {
+        String v = id == null ? "" : id.trim().toLowerCase(Locale.US);
+        return v.matches("[a-z0-9-]{1,40}") ? v : "";
+    }
+
+    private static String offlineError(String message) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("error", message);
+            return o.toString();
+        } catch (Throwable ignored) {
+            return "{\"ok\":false,\"error\":\"Falha nos downloads\"}";
+        }
     }
 
     private static String safeMessage(Throwable t) {

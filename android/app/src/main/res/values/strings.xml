@@ -23,4 +23,34 @@
     <string name="diag_safe_mode">Sem motor nativo</string>
     <string name="diag_copied">Diagnóstico copiado. Envie para o Emman junto com o modelo do celular.</string>
     <string name="webview_unavailable">Não foi possível iniciar o Android System WebView deste aparelho. Atualize o componente “Android System WebView” (Play Store ou Configurações do aparelho) e toque em Tentar novamente.</string>
+
+    <string name="tab_app">EmmanFlix</string>
+    <string name="tab_downloads">Baixados</string>
+    <string name="downloads_title">Baixados</string>
+    <string name="downloads_empty">Nenhum vídeo baixado ainda.\n\nNo EmmanFlix, toque em Assistir, escolha uma fonte e toque em Baixar. O vídeo fica salvo no celular para assistir sem internet — inclusive em viagens.</string>
+    <string name="downloads_summary">%1$d baixados · %2$d em andamento · %3$s livres no celular</string>
+    <string name="downloads_summary_empty">Os vídeos baixados ficam salvos aqui para assistir sem internet. %1$s livres no celular.</string>
+    <string name="dl_watch">Assistir</string>
+    <string name="dl_continue">Continuar</string>
+    <string name="dl_pause">Pausar</string>
+    <string name="dl_resume">Retomar</string>
+    <string name="dl_retry">Tentar novamente</string>
+    <string name="dl_delete">Excluir</string>
+    <string name="dl_delete_title">Excluir download</string>
+    <string name="dl_delete_message">Apagar “%1$s” do celular? O arquivo baixado será removido e você precisará baixá-lo de novo para assistir offline.</string>
+    <string name="dl_delete_confirm">Excluir</string>
+    <string name="dl_cancel">Cancelar</string>
+    <string name="dl_status_queued">Buscando metadados e peers…</string>
+    <string name="dl_status_preparing">Verificando o arquivo…</string>
+    <string name="dl_status_downloading">Baixando %1$s · %2$s de %3$s</string>
+    <string name="dl_status_paused">Pausado · %1$s · %2$s de %3$s</string>
+    <string name="dl_status_paused_engine">Pausado (motor nativo desativado nesta execução) · %1$s</string>
+    <string name="dl_status_paused_meta">Pausado · buscando metadados</string>
+    <string name="dl_status_completed">Pronto para assistir offline · %1$s</string>
+    <string name="dl_status_completed_watched">Assistido offline · %1$s</string>
+    <string name="dl_status_error">Falha: %1$s</string>
+    <string name="dl_status_finishing">Finalizando o download… %1$s</string>
+    <string name="offline_missing">O arquivo baixado não foi encontrado no celular. Exclua este item e baixe novamente.</string>
+    <string name="offline_player_unavailable">Não foi possível abrir o player offline. Tente novamente.</string>
+    <string name="offline_player_error">O player do aparelho não conseguiu reproduzir este arquivo (codec/contêiner incompatível). Baixe uma fonte em MP4 (H.264/AAC) para assistir offline.</string>
 </resources>

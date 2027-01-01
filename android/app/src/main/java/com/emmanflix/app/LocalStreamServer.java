@@ -1,12 +1,16 @@
 package com.emmanflix.app;
 
+import android.content.Context;
 import android.util.Log;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -21,13 +25,16 @@ import java.util.regex.Pattern;
 
 /**
  * Servidor HTTP local (somente 127.0.0.1) que entrega ao player o arquivo do
- * torrent com suporte a Range, além das legendas convertidas para WebVTT.
- * O tráfego de vídeo do player fica todo dentro do aparelho; nada sobe para o
- * servidor do EmmanFlix.
+ * torrent com suporte a Range, as legendas convertidas para WebVTT e os vídeos
+ * baixados para assistir offline (pasta offline/), além da página local do
+ * player offline. O tráfego de vídeo fica todo dentro do aparelho; nada sobe
+ * para o servidor do EmmanFlix.
  */
 final class LocalStreamServer {
     private static final String TAG = "EmmanFlixStream";
     private static final Pattern PATH = Pattern.compile("^/torrent/([a-f0-9]{40})/(stream|subs)/(\\d+)(?:\\.vtt)?$");
+    private static final Pattern OFFLINE_STREAM = Pattern.compile("^/offline/([a-z0-9-]{1,40})/stream$");
+    private static final Pattern OFFLINE_SUBS = Pattern.compile("^/offline/([a-z0-9-]{1,40})/subs/(\\d+)\\.vtt$");
     private static final int READY_TIMEOUT_MS = 20000;
     private static final int PIECE_TIMEOUT_MS = 45000;
 
@@ -36,14 +43,18 @@ final class LocalStreamServer {
             "Access-Control-Allow-Headers: Range, Content-Type\r\n" +
             "Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n";
 
-    private final TorrentEngine engine;
+    private final TorrentEngine engine; // pode ser null (modo sem motor nativo)
+    private final OfflineManager offline;
+    private final byte[] playerHtml;
     private final ServerSocket serverSocket;
     private final ExecutorService pool;
     private final Thread acceptThread;
     private volatile boolean running = true;
 
-    LocalStreamServer(TorrentEngine engine) throws IOException {
+    LocalStreamServer(Context context, TorrentEngine engine, OfflineManager offline) throws IOException {
         this.engine = engine;
+        this.offline = offline;
+        this.playerHtml = loadAsset(context, "offline-player.html");
         this.serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
         this.pool = Executors.newCachedThreadPool(new ThreadFactory() {
             private final AtomicInteger seq = new AtomicInteger(1);
@@ -59,12 +70,29 @@ final class LocalStreamServer {
         this.acceptThread.setDaemon(true);
     }
 
+    private static byte[] loadAsset(Context context, String name) {
+        try (InputStream in = context.getApplicationContext().getAssets().open(name)) {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = in.read(b)) > 0) buf.write(b, 0, n);
+            return buf.toByteArray();
+        } catch (Throwable t) {
+            Log.w(TAG, "asset ausente: " + name, t);
+            return null;
+        }
+    }
+
     void start() {
         acceptThread.start();
     }
 
     int port() {
         return serverSocket.getLocalPort();
+    }
+
+    String baseUrl() {
+        return "http://127.0.0.1:" + port();
     }
 
     String baseUrl(String infoHash) {
@@ -144,9 +172,29 @@ final class LocalStreamServer {
                 sendSimple(out, 200, "OK", "ok", "text/plain; charset=utf-8");
                 return;
             }
+            if ("/offline/player.html".equals(target)) {
+                servePlayerHtml(out, isHead);
+                return;
+            }
+            Matcher om = OFFLINE_STREAM.matcher(target);
+            if (om.matches()) {
+                handleOfflineStream(out, om.group(1), range, isHead);
+                return;
+            }
+            Matcher os = OFFLINE_SUBS.matcher(target);
+            if (os.matches()) {
+                int subIdx;
+                try { subIdx = Integer.parseInt(os.group(2)); } catch (NumberFormatException e) { subIdx = -1; }
+                handleOfflineSubs(out, os.group(1), subIdx, isHead);
+                return;
+            }
             Matcher m = PATH.matcher(target);
             if (!m.matches()) {
                 sendSimple(out, 404, "Not Found", "not found", "text/plain; charset=utf-8");
+                return;
+            }
+            if (engine == null) {
+                sendSimple(out, 503, "Service Unavailable", "motor nativo desativado", "text/plain; charset=utf-8");
                 return;
             }
             String hash = m.group(1);
@@ -185,59 +233,14 @@ final class LocalStreamServer {
             return;
         }
         long len = job.selectedLength;
-        long start = 0;
-        long end = len - 1;
-        boolean hasRange = false;
-        boolean invalidRange = false;
-        if (rangeHeader != null && rangeHeader.toLowerCase(Locale.US).startsWith("bytes=")) {
-            String spec = rangeHeader.substring(6).trim();
-            int comma = spec.indexOf(',');
-            if (comma >= 0) spec = spec.substring(0, comma).trim();
-            int dash = spec.indexOf('-');
-            if (dash >= 0) {
-                String a = spec.substring(0, dash).trim();
-                String b = spec.substring(dash + 1).trim();
-                try {
-                    if (a.isEmpty()) {
-                        if (!b.isEmpty()) {
-                            long n = Long.parseLong(b);
-                            if (n > 0) {
-                                start = Math.max(0, len - n);
-                                end = len - 1;
-                                hasRange = true;
-                            } else {
-                                invalidRange = true;
-                            }
-                        } else {
-                            invalidRange = true;
-                        }
-                    } else {
-                        start = Long.parseLong(a);
-                        end = b.isEmpty() ? len - 1 : Long.parseLong(b);
-                        if (end >= len) end = len - 1;
-                        hasRange = true;
-                    }
-                } catch (NumberFormatException e) {
-                    invalidRange = true;
-                }
-            } else {
-                invalidRange = true;
-            }
-        }
-        if (len <= 0 || invalidRange || (hasRange && (start < 0 || start >= len || start > end))) {
-            String headers = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
-                    "Content-Range: bytes */" + Math.max(0, len) + "\r\n" +
-                    "Content-Length: 0\r\n" +
-                    CORS_HEADERS +
-                    "Connection: close\r\n\r\n";
-            out.write(headers.getBytes(StandardCharsets.US_ASCII));
-            out.flush();
+        ByteRange br = parseRange(rangeHeader, len);
+        if (br == null) {
+            sendRangeNotSatisfiable(out, len);
             return;
         }
-        if (!hasRange) {
-            start = 0;
-            end = len - 1;
-        }
+        long start = br.start;
+        long end = br.end;
+        boolean hasRange = br.hasRange;
         long contentLength = end - start + 1;
         engine.clearStreamError(job);
         StringBuilder h = new StringBuilder();
@@ -295,6 +298,179 @@ final class LocalStreamServer {
             pos += n;
         }
         Diag.log("stream", "envio encerrado; " + sent + " bytes entregues");
+    }
+
+    // ------------------------------------------------------------------
+    // Conteúdo offline (baixado para assistir sem internet)
+    // ------------------------------------------------------------------
+
+    private static final class ByteRange {
+        final long start;
+        final long end;
+        final boolean hasRange;
+
+        ByteRange(long start, long end, boolean hasRange) {
+            this.start = start;
+            this.end = end;
+            this.hasRange = hasRange;
+        }
+    }
+
+    /** Interpreta o cabeçalho Range. Devolve null se inválido/insatisfazível. */
+    private static ByteRange parseRange(String rangeHeader, long len) {
+        if (len <= 0) return null;
+        long start = 0;
+        long end = len - 1;
+        boolean hasRange = false;
+        if (rangeHeader != null && rangeHeader.toLowerCase(Locale.US).startsWith("bytes=")) {
+            String spec = rangeHeader.substring(6).trim();
+            int comma = spec.indexOf(',');
+            if (comma >= 0) spec = spec.substring(0, comma).trim();
+            int dash = spec.indexOf('-');
+            if (dash < 0) return null;
+            String a = spec.substring(0, dash).trim();
+            String b = spec.substring(dash + 1).trim();
+            try {
+                if (a.isEmpty()) {
+                    if (b.isEmpty()) return null;
+                    long n = Long.parseLong(b);
+                    if (n <= 0) return null;
+                    start = Math.max(0, len - n);
+                    end = len - 1;
+                    hasRange = true;
+                } else {
+                    start = Long.parseLong(a);
+                    end = b.isEmpty() ? len - 1 : Long.parseLong(b);
+                    if (end >= len) end = len - 1;
+                    hasRange = true;
+                }
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        if (start < 0 || start >= len || start > end) return null;
+        return new ByteRange(start, end, hasRange);
+    }
+
+    private static void sendRangeNotSatisfiable(OutputStream out, long len) throws IOException {
+        String headers = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                "Content-Range: bytes */" + Math.max(0, len) + "\r\n" +
+                "Content-Length: 0\r\n" +
+                CORS_HEADERS +
+                "Connection: close\r\n\r\n";
+        out.write(headers.getBytes(StandardCharsets.US_ASCII));
+        out.flush();
+    }
+
+    private void servePlayerHtml(OutputStream out, boolean isHead) throws IOException {
+        if (playerHtml == null) {
+            sendSimple(out, 404, "Not Found", "player not found", "text/plain; charset=utf-8");
+            return;
+        }
+        String headers = "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: text/html; charset=utf-8\r\n" +
+                "Content-Length: " + playerHtml.length + "\r\n" +
+                CORS_HEADERS +
+                "Cache-Control: no-store\r\n" +
+                "Connection: close\r\n\r\n";
+        out.write(headers.getBytes(StandardCharsets.US_ASCII));
+        if (!isHead) out.write(playerHtml);
+        out.flush();
+    }
+
+    private void handleOfflineStream(OutputStream out, String id, String rangeHeader, boolean isHead) throws IOException {
+        File file = offline != null ? offline.videoFile(id) : null;
+        if (file == null) {
+            sendSimple(out, 404, "Not Found", "download not found", "text/plain; charset=utf-8");
+            return;
+        }
+        long len = file.length();
+        ByteRange br = parseRange(rangeHeader, len);
+        if (br == null) {
+            sendRangeNotSatisfiable(out, len);
+            return;
+        }
+        long start = br.start;
+        long end = br.end;
+        long contentLength = end - start + 1;
+        String mime = mimeOf(offline.videoExt(id));
+        StringBuilder h = new StringBuilder();
+        h.append(br.hasRange ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+        h.append("Content-Type: ").append(mime).append("\r\n");
+        h.append("Accept-Ranges: bytes\r\n");
+        h.append("Content-Length: ").append(contentLength).append("\r\n");
+        if (br.hasRange) {
+            h.append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(len).append("\r\n");
+        }
+        h.append(CORS_HEADERS);
+        h.append("Cache-Control: no-store\r\n");
+        h.append("Connection: close\r\n\r\n");
+        out.write(h.toString().getBytes(StandardCharsets.US_ASCII));
+        out.flush();
+        if (isHead) return;
+
+        RandomAccessFile raf = null;
+        long sent = 0;
+        try {
+            raf = new RandomAccessFile(file, "r");
+            raf.seek(start);
+            byte[] buf = new byte[64 * 1024];
+            long left = contentLength;
+            while (left > 0) {
+                int n = raf.read(buf, 0, (int) Math.min(buf.length, left));
+                if (n <= 0) break;
+                out.write(buf, 0, n);
+                sent += n;
+                left -= n;
+            }
+            out.flush();
+        } catch (IOException e) {
+            // player fechou/pulou a posição: normal
+            Log.d(TAG, "offline stream encerrado: " + e.getMessage());
+        } finally {
+            if (raf != null) {
+                try { raf.close(); } catch (IOException ignore) { }
+            }
+        }
+        if (start == 0 || contentLength >= 1024 * 1024) {
+            Diag.log("offline", "vídeo entregue " + id + ": " + sent + " de " + contentLength
+                    + " bytes (" + start + "-" + end + ")");
+        }
+    }
+
+    private void handleOfflineSubs(OutputStream out, String id, int subIdx, boolean isHead) throws IOException {
+        OfflineManager.SubFile sub = offline != null ? offline.subtitleFile(id, subIdx) : null;
+        if (sub == null) {
+            sendSimple(out, 404, "Not Found", "subtitle not found", "text/plain; charset=utf-8");
+            return;
+        }
+        byte[] raw = null;
+        try (FileInputStream in = new FileInputStream(sub.file)) {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = in.read(b)) > 0) {
+                buf.write(b, 0, n);
+                if (buf.size() > 8 * 1024 * 1024) { buf = null; break; }
+            }
+            if (buf != null) raw = buf.toByteArray();
+        } catch (Throwable t) {
+            raw = null;
+        }
+        if (raw == null) {
+            sendSimple(out, 404, "Not Found", "subtitle not found", "text/plain; charset=utf-8");
+            return;
+        }
+        byte[] body = sub.isVtt ? raw : srtToVtt(raw);
+        String headers = "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: text/vtt; charset=utf-8\r\n" +
+                "Content-Length: " + body.length + "\r\n" +
+                CORS_HEADERS +
+                "Cache-Control: no-store\r\n" +
+                "Connection: close\r\n\r\n";
+        out.write(headers.getBytes(StandardCharsets.US_ASCII));
+        if (!isHead) out.write(body);
+        out.flush();
     }
 
     private void handleSubs(OutputStream out, TorrentJob job, int fileIdx, boolean isHead) throws IOException {

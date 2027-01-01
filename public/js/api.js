@@ -20,6 +20,7 @@ export const icons = {
   refresh: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2L7 6l5 4V7a5 5 0 1 1-4.9 6h-2A7 7 0 1 0 12 5Z"/></svg>',
   link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 13.4a1 1 0 0 1 0-1.4l3.5-3.5a1 1 0 0 1 1.4 1.4l-3.5 3.5a1 1 0 0 1-1.4 0Zm-1.4 1.4a4 4 0 0 1 0-5.6l3.5-3.6a4 4 0 0 1 5.7 5.7l-1.9 1.9-1.4-1.4 1.9-2a2 2 0 0 0-2.8-2.8L10.6 9.6a2 2 0 0 0 0 2.8l-1.4 1.4Zm5.6-1.4a4 4 0 0 1 0 5.6l-3.5 3.6a4 4 0 0 1-5.7-5.7l1.9-1.9 1.4 1.4-1.9 2a2 2 0 0 0 2.8 2.8l5.6-5.6a2 2 0 0 0 0-2.8l1.4-1.4Z"/></svg>',
   film: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm1 2v14h14V5H5Zm2 2h2v2H7V7Zm8 0h2v2h-2V7ZM7 11h2v2H7v-2Zm8 0h2v2h-2v-2ZM7 15h2v2H7v-2Zm8 0h2v2h-2v-2Z"/></svg>',
+  download: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3h2v10.2l3.3-3.3 1.4 1.4L12 17l-5.7-5.7 1.4-1.4 3.3 3.3V3ZM5 19h14v2H5v-2Z"/></svg>',
   pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7V5Zm6 0h4v14h-4V5Z"/></svg>',
   volume: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Zm12.5 3a4.5 4.5 0 0 0-2.5-4.03v8.06A4.5 4.5 0 0 0 16.5 12Zm-2.5-8v2.06a6.5 6.5 0 0 1 0 11.88V20a8.5 8.5 0 0 0 0-16Z"/></svg>',
   mute: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Zm12.3 0-1.4 1.4 1.6 1.6-1.6 1.6 1.4 1.4 1.6-1.6 1.6 1.6 1.4-1.4-1.6-1.6 1.6-1.6-1.4-1.4-1.6 1.6-1.6-1.6Z"/></svg>',
@@ -92,8 +93,59 @@ function nativeStreamBase (infoHash, forceServer = false) {
   try { return String(ne.nb.streamBase(String(infoHash)) || '') } catch { return '' }
 }
 
+// ---------------------------------------------------------------------------
+// Downloads para assistir offline (app Android a partir da 1.4.0)
+// O botão "Baixar" só aparece quando o app expõe a capacidade offline.
+// ---------------------------------------------------------------------------
+
+function nativeOfflineBridge () {
+  const ne = nativeEngine()
+  if (!ne) return null
+  try {
+    if (typeof ne.nb.offlineVersion === 'function' && ne.nb.offlineVersion() === 'offline-1') return ne.nb
+  } catch { /* sem suporte offline */ }
+  return null
+}
+
+export function isNativeOffline () { return Boolean(nativeOfflineBridge()) }
+
+export function offlineKey (infoHash, fileIdx) {
+  const idx = Number.isInteger(fileIdx) ? fileIdx : -1
+  return `${String(infoHash || '').toLowerCase()}:${idx}`
+}
+
+function offlineCall (method, arg) {
+  const nb = nativeOfflineBridge()
+  if (!nb) return Promise.reject(new Error('Downloads offline disponíveis apenas no app Android do EmmanFlix.'))
+  try {
+    const raw = arg === undefined ? nb[method]() : nb[method](arg)
+    return Promise.resolve(JSON.parse(raw || '{}'))
+  } catch (err) {
+    return Promise.reject(new Error(err?.message || 'Falha nos downloads offline.'))
+  }
+}
+
 export const api = {
   isNativeTorrent,
+  isNativeOffline,
+  // Baixa o torrent no celular para assistir offline depois (aba "Baixados").
+  offlineAdd (body) {
+    const nb = nativeOfflineBridge()
+    if (!nb) return Promise.reject(new Error('Downloads offline disponíveis apenas no app Android do EmmanFlix.'))
+    try {
+      return Promise.resolve(JSON.parse(nb.offlineAdd(JSON.stringify(body || {}))))
+    } catch (err) {
+      return Promise.reject(new Error(err?.message || 'Não foi possível iniciar o download.'))
+    }
+  },
+  offlineList () {
+    const nb = nativeOfflineBridge()
+    if (!nb) return Promise.resolve({ items: [], freeBytes: 0, engine: false })
+    try { return Promise.resolve(JSON.parse(nb.offlineList() || '{}')) } catch { return Promise.resolve({ items: [], freeBytes: 0, engine: false }) }
+  },
+  offlinePause: (id) => offlineCall('offlinePause', String(id)),
+  offlineResume: (id) => offlineCall('offlineResume', String(id)),
+  offlineRemove: (id) => offlineCall('offlineRemove', String(id)),
   nativeConfig: nativeTorrentConfig,
   torrentStreamUrl (infoHash, fileIdx, query = '', forceServer = false) {
     const base = nativeStreamBase(infoHash, forceServer)

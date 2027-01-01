@@ -33,6 +33,7 @@ import java.io.RandomAccessFile;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -79,8 +80,17 @@ final class TorrentEngine {
     private static final long LOOKAHEAD_MOBILE_BYTES = 48L * 1024 * 1024;
     private static final long SPACE_RESERVE_BYTES = 48L * 1024 * 1024;
 
+    /** Retorno do motor para o gerenciador de downloads offline (OfflineManager). */
+    interface OfflineListener {
+        void onOfflineResolved(String id, JSONObject info);
+        void onOfflineCompleted(String id, JSONArray subs);
+        void onOfflineError(String id, String message);
+    }
+
     private final Context appCtx;
     private final Map<String, TorrentJob> jobs = new HashMap<>();
+    /** Downloads offline ativos, por id da entrada (offline/<id>). Separado dos jobs de streaming. */
+    private final Map<String, TorrentJob> offlineJobs = new HashMap<>();
     private final ExecutorService worker;
     private final ScheduledExecutorService ticker;
     private final CountDownLatch startLatch = new CountDownLatch(1);
@@ -92,6 +102,11 @@ final class TorrentEngine {
     private volatile String initError;
     private volatile File rootDir;
     private volatile boolean lowRam;
+    private volatile OfflineListener offlineListener;
+
+    void setOfflineListener(OfflineListener listener) {
+        this.offlineListener = listener;
+    }
 
     TorrentEngine(Context context) {
         this.appCtx = context.getApplicationContext();
@@ -190,9 +205,12 @@ final class TorrentEngine {
                     if (job == null) {
                         // Torrents híbridos (v1+v2) podem expor outro hash no handle:
                         // compara pelo mesmo método infoHash() usado nos jobs.
-                        List<TorrentJob> list;
+                        List<TorrentJob> list = new ArrayList<>();
                         synchronized (jobs) {
-                            list = new ArrayList<>(jobs.values());
+                            list.addAll(jobs.values());
+                        }
+                        synchronized (offlineJobs) {
+                            list.addAll(offlineJobs.values());
                         }
                         for (TorrentJob j : list) {
                             TorrentHandle jh = j.handle;
@@ -290,6 +308,18 @@ final class TorrentEngine {
             j.clearCache();
             j.onCacheFlushed();
         }
+        // Downloads offline: só para o motor; os arquivos ficam salvos em offline/<id>/files
+        // e o download continua na próxima vez que o app abrir.
+        List<TorrentJob> offlineList;
+        synchronized (offlineJobs) {
+            offlineList = new ArrayList<>(offlineJobs.values());
+            offlineJobs.clear();
+        }
+        for (TorrentJob j : offlineList) {
+            j.removed = true;
+            j.clearCache();
+            j.onCacheFlushed();
+        }
         final File dir = rootDir;
         try {
             worker.execute(() -> {
@@ -353,6 +383,16 @@ final class TorrentEngine {
         }
         String name = body.optString("name", "").replace("\r", " ").replace("\n", " ").trim();
         if (name.length() > 200) name = name.substring(0, 200);
+
+        // O libtorrent não aceita o mesmo torrent duas vezes na sessão: se este
+        // título está sendo baixado para assistir offline, avisa em vez de falhar.
+        synchronized (offlineJobs) {
+            for (TorrentJob oj : offlineJobs.values()) {
+                if (oj != null && !oj.removed && hash.equals(oj.infoHash)) {
+                    return errorJson(hash, "Este título está sendo baixado no celular. Acompanhe o download na aba “Baixados” — quando terminar, você pode assistir offline ou escolher outra fonte.");
+                }
+            }
+        }
 
         TorrentJob job;
         boolean created = false;
@@ -470,6 +510,265 @@ final class TorrentEngine {
     }
 
     // ------------------------------------------------------------------
+    // Downloads offline (persistentes em offline/<id>/files)
+    // ------------------------------------------------------------------
+
+    /**
+     * Inicia ou retoma um download offline. Devolve null em caso de sucesso ou a
+     * mensagem de erro. O torrent só sai da sessão quando todas as peças do arquivo
+     * escolhido (e das legendas) estiverem gravadas; os arquivos ficam salvos.
+     */
+    String offlineResume(final String id, final String infoHash, final int fileIdx, final List<String> trackers,
+                          final String name, final File saveDir, final File entryDir) {
+        if (shutdown) return "O app está encerrando.";
+        String hash = infoHash == null ? "" : infoHash.trim().toLowerCase(Locale.US);
+        if (!hash.matches("[a-f0-9]{40}")) return "Torrent inválido.";
+        if (id == null || !id.matches("[a-z0-9-]{1,40}")) return "Identificador inválido.";
+        TorrentJob existing;
+        synchronized (offlineJobs) {
+            existing = offlineJobs.get(id);
+            if (existing != null && existing.removed) existing = null;
+            if (existing == null) {
+                // Mesmo torrent (outro arquivo/episódio) já baixando em outro item:
+                // o libtorrent só mantém um handle por infoHash na sessão.
+                for (TorrentJob oj : offlineJobs.values()) {
+                    if (oj != null && !oj.removed && hash.equals(oj.infoHash)) {
+                        return "Este torrent já está sendo baixado em outro item da aba “Baixados”. Aguarde terminar ou exclua o outro download.";
+                    }
+                }
+            }
+        }
+        if (existing != null) {
+            existing.offlinePaused = false;
+            existing.offlineState = existing.ready ? "downloading" : "queued";
+            existing.error = null;
+            existing.offlineErrorReported = false;
+            final TorrentHandle h = existing.handle;
+            try {
+                worker.execute(() -> {
+                    try { if (h != null && h.isValid()) h.resume(); } catch (Throwable ignore) { }
+                });
+            } catch (Throwable ignore) { }
+            return null;
+        }
+        // Mesmo torrent sendo assistido no streaming: o libtorrent não aceita duas
+        // cópias do mesmo ímã na sessão; pede para fechar o player antes.
+        TorrentJob streaming = findJob(hash);
+        if (streaming != null && !streaming.removed) {
+            return "Este torrent está sendo assistido agora. Feche o player antes de baixá-lo.";
+        }
+        if (saveDir == null || entryDir == null) return "Pasta do download indisponível.";
+        if (!saveDir.exists() && !saveDir.mkdirs()) return "Não foi possível criar a pasta do download.";
+        final TorrentJob job = new TorrentJob(hash, buildMagnet(hash, trackers, name), saveDir);
+        job.offline = true;
+        job.offlineId = id;
+        job.requestedIdx = fileIdx < 0 ? -1 : fileIdx;
+        job.offlineBaseDir = entryDir;
+        job.offlineState = "queued";
+        String cleanName = name == null ? "" : name.replace("\r", " ").replace("\n", " ").trim();
+        if (cleanName.length() > 200) cleanName = cleanName.substring(0, 200);
+        job.name = cleanName.isEmpty() ? null : cleanName;
+        synchronized (offlineJobs) { offlineJobs.put(id, job); }
+        try {
+            worker.execute(() -> startOfflineJob(job));
+        } catch (Throwable t) {
+            synchronized (offlineJobs) { offlineJobs.remove(id); }
+            return "O app está encerrando.";
+        }
+        return null;
+    }
+
+    private void startOfflineJob(final TorrentJob job) {
+        if (job.removed) return;
+        if (!awaitStart(6000)) {
+            String msg = initError != null ? initError : "O motor torrent ainda está iniciando.";
+            job.error = msg;
+            reportOfflineError(job, msg);
+            return;
+        }
+        SessionManager m = manager;
+        if (m == null) {
+            job.error = "Motor torrent indisponível.";
+            reportOfflineError(job, job.error);
+            return;
+        }
+        try {
+            // DEFAULT_DONT_DOWNLOAD: nada é baixado até o resolve() definir as peças
+            // do arquivo escolhido (e das legendas) como únicas desejadas.
+            m.download(job.magnet, job.dir, TorrentFlags.DEFAULT_DONT_DOWNLOAD);
+            Diag.log("offline", "download iniciado " + job.offlineId + " (" + job.infoHash.substring(0, 8) + ")");
+        } catch (Throwable t) {
+            String msg = "Não foi possível iniciar o download: " + safeMessage(t);
+            Log.w(TAG, "download offline", t);
+            job.error = msg;
+            reportOfflineError(job, msg);
+        }
+    }
+
+    void offlinePause(String id) {
+        if (id == null) return;
+        TorrentJob job;
+        synchronized (offlineJobs) { job = offlineJobs.get(id); }
+        if (job == null || job.removed) return;
+        job.offlinePaused = true;
+        job.offlineState = "paused";
+        final TorrentHandle h = job.handle;
+        try {
+            worker.execute(() -> {
+                try { if (h != null && h.isValid()) h.pause(); } catch (Throwable ignore) { }
+            });
+        } catch (Throwable ignore) { }
+    }
+
+    /** Cancela um download offline (opcionalmente apagando a pasta de arquivos dele). */
+    void offlineCancel(final String id, final File dirToDelete) {
+        if (id == null) return;
+        final TorrentJob job;
+        synchronized (offlineJobs) { job = offlineJobs.remove(id); }
+        if (job != null) {
+            job.removed = true;
+            job.clearCache();
+            job.onCacheFlushed();
+        }
+        Runnable task = () -> {
+            TorrentHandle h = job != null ? job.handle : null;
+            SessionManager m = manager;
+            try {
+                if (m != null && h != null && h.isValid()) m.remove(h);
+            } catch (Throwable t) {
+                Log.w(TAG, "offlineCancel", t);
+            }
+            if (job != null && h != null) {
+                try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            if (dirToDelete != null) deleteRecursive(dirToDelete);
+        };
+        try {
+            worker.execute(task);
+        } catch (Throwable t) {
+            task.run();
+        }
+    }
+
+    /** Estado atual de um download offline ativo (ou null se não estiver no motor). */
+    JSONObject offlineStatus(String id) {
+        if (id == null) return null;
+        TorrentJob job;
+        synchronized (offlineJobs) { job = offlineJobs.get(id); }
+        if (job == null || job.removed) return null;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("present", true);
+            String state = job.error != null ? "error" : (job.offlinePaused ? "paused" : job.offlineState);
+            o.put("state", state);
+            o.put("error", job.error == null ? JSONObject.NULL : job.error);
+            o.put("numPeers", job.offlinePeers);
+            o.put("downloadSpeed", job.offlineSpeed);
+            if (job.ready) {
+                long done = job.offlineDone;
+                long size = job.selectedLength;
+                o.put("downloaded", done);
+                o.put("size", size);
+                o.put("progress", size > 0 ? Math.min(1.0, (double) done / (double) size) : 0.0);
+            }
+            return o;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Roda no worker: grava as legendas, encerra o torrent (sem apagar os arquivos) e avisa o gerenciador. */
+    private void finalizeOfflineJob(final TorrentJob job) {
+        if (job.removed) return;
+        TorrentHandle h = job.handle;
+        try {
+            if (h == null || !h.isValid()) {
+                job.offlineFinalizing = false;
+                return;
+            }
+            flushAndWait(job, h, 15000);
+            if (job.removed) return;
+            JSONArray subs = new JSONArray();
+            for (int k = 0; k < job.offlineSubIdx.length; k++) {
+                int idx = job.offlineSubIdx[k];
+                String ext = job.fileExts[idx];
+                String rel = "sub_" + k + "." + (ext.isEmpty() ? "srt" : ext);
+                byte[] data = null;
+                try {
+                    File src = new File(job.fileAbsPaths[idx]);
+                    if (src.isFile() && src.length() <= 8L * 1024 * 1024) data = readFileBytesFromDisk(src);
+                } catch (Throwable t) {
+                    Log.w(TAG, "legenda offline", t);
+                }
+                if (data != null) {
+                    File dst = new File(job.offlineBaseDir, rel);
+                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dst)) {
+                        fos.write(data);
+                    }
+                    String[] ll = subLang(job.fileNames[idx]);
+                    JSONObject s = new JSONObject();
+                    s.put("index", idx);
+                    s.put("name", job.fileNames[idx]);
+                    s.put("lang", ll[0]);
+                    s.put("label", ll[1]);
+                    s.put("file", rel);
+                    subs.put(s);
+                }
+            }
+            try { h.pause(); } catch (Throwable ignore) { }
+            SessionManager m = manager;
+            if (m != null) {
+                try { m.remove(h); } catch (Throwable t) { Log.w(TAG, "offline finish remove", t); }
+            }
+            try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            if (job.removed) return;
+            synchronized (offlineJobs) { offlineJobs.remove(job.offlineId); }
+            job.offlineState = "completed";
+            Diag.log("offline", "download concluído " + job.offlineId + " (" + fmtBytes(job.selectedLength) + ")");
+            OfflineListener l = offlineListener;
+            if (l != null) l.onOfflineCompleted(job.offlineId, subs);
+        } catch (Throwable t) {
+            Log.w(TAG, "finalizeOfflineJob", t);
+            job.offlineFinalizing = false;
+            job.error = "Falha ao finalizar o download: " + safeMessage(t);
+            reportOfflineError(job, job.error);
+        }
+    }
+
+    private static byte[] readFileBytesFromDisk(File file) throws IOException {
+        long len = file.length();
+        if (len <= 0 || len > 16L * 1024 * 1024) return null;
+        byte[] data = new byte[(int) len];
+        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+            int off = 0;
+            while (off < data.length) {
+                int n = in.read(data, off, data.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+            return data;
+        }
+    }
+
+    private static String buildMagnet(String hash, List<String> trackers, String name) {
+        StringBuilder magnet = new StringBuilder("magnet:?xt=urn:btih:").append(hash);
+        Set<String> seen = new HashSet<>();
+        if (trackers != null) {
+            for (String t : trackers) {
+                if (t == null) continue;
+                String s = t.trim();
+                if (s.startsWith("tracker:")) s = s.substring(8).trim();
+                if (!s.isEmpty() && seen.add(s)) magnet.append("&tr=").append(percentEncode(s));
+            }
+        }
+        for (String t : DEFAULT_TRACKERS) {
+            if (seen.add(t)) magnet.append("&tr=").append(percentEncode(t));
+        }
+        if (name != null && !name.isEmpty()) magnet.append("&dn=").append(percentEncode(name));
+        return magnet.toString();
+    }
+
+    // ------------------------------------------------------------------
     // Resolução de metadados / seleção de arquivo
     // ------------------------------------------------------------------
 
@@ -491,6 +790,95 @@ final class TorrentEngine {
                 resolve(job);
             } catch (Throwable t) {
                 Log.w(TAG, "tick", t);
+            }
+        }
+        tickOffline();
+    }
+
+    /** Progresso dos downloads offline: atualiza bytes/velocidade e dispara a finalização. */
+    private void tickOffline() {
+        List<TorrentJob> offlineList;
+        synchronized (offlineJobs) {
+            if (offlineJobs.isEmpty()) return;
+            offlineList = new ArrayList<>(offlineJobs.values());
+        }
+        for (TorrentJob job : offlineList) {
+            if (job.removed) continue;
+            try {
+                if (job.error != null) {
+                    reportOfflineError(job, job.error);
+                    continue;
+                }
+                if (!job.ready) {
+                    resolve(job);
+                    if (job.error != null) {
+                        reportOfflineError(job, job.error);
+                        continue;
+                    }
+                }
+                if (!job.ready) continue;
+                if (job.offlinePaused) {
+                    job.offlineState = "paused";
+                    continue;
+                }
+                if (job.offlineFinalizing) continue;
+                TorrentHandle h = job.handle;
+                if (h == null || !h.isValid()) continue;
+                updateOfflineProgress(job, h);
+            } catch (Throwable t) {
+                Log.w(TAG, "tickOffline", t);
+            }
+        }
+    }
+
+    private void updateOfflineProgress(final TorrentJob job, TorrentHandle h) {
+        TorrentStatus st = null;
+        try { st = h.status(); } catch (Throwable ignore) { }
+        if (st != null) {
+            job.offlineSpeed = st.downloadRate();
+            job.offlinePeers = st.numPeers();
+            ErrorCode ec = st.errorCode();
+            if (ec != null && ec.isError()) {
+                job.error = ec.getMessage();
+                reportOfflineError(job, job.error);
+                return;
+            }
+        }
+        int first = job.selectedFirstPiece;
+        int last = job.selectedLastPiece;
+        long pieceLen = Math.max(1, job.pieceLength);
+        long fOff = job.selectedOffset;
+        long fLen = Math.max(0L, job.selectedLength);
+        long done = 0;
+        boolean all = true;
+        for (int p = first; p <= last; p++) {
+            boolean have;
+            try { have = h.havePiece(p); } catch (Throwable t) { have = false; }
+            if (!have) { all = false; continue; }
+            long a = Math.max(fOff, (long) p * pieceLen);
+            long b = Math.min(fOff + fLen, (long) (p + 1) * pieceLen);
+            if (b > a) done += (b - a);
+        }
+        if (done > fLen) done = fLen;
+        if (all) {
+            synchronized (job.extraWanted) {
+                for (Integer p : job.extraWanted) {
+                    if (p == null || p < 0 || p >= job.numPieces) continue;
+                    if (p >= first && p <= last) continue;
+                    boolean have;
+                    try { have = h.havePiece(p); } catch (Throwable t) { have = false; }
+                    if (!have) { all = false; break; }
+                }
+            }
+        }
+        job.offlineDone = done;
+        job.offlineState = all ? "finishing" : "downloading";
+        if (all) {
+            job.offlineFinalizing = true;
+            try {
+                worker.execute(() -> finalizeOfflineJob(job));
+            } catch (Throwable t) {
+                job.offlineFinalizing = false;
             }
         }
     }
@@ -601,6 +989,12 @@ final class TorrentEngine {
             job.selectedLastPiece = lastPiece;
             if (job.name == null || job.name.isEmpty()) job.name = info.name();
 
+            // Download offline: além do vídeo escolhido, baixa as legendas .srt/.vtt
+            // (até 6, priorizando português/inglês) para o player local.
+            if (job.offline) {
+                pickOfflineSubtitles(job);
+            }
+
             boolean spaceError = false;
             long usable = job.dir.getUsableSpace();
             if (usable > 0 && job.selectedLength + SPACE_RESERVE_BYTES > usable) {
@@ -616,12 +1010,129 @@ final class TorrentEngine {
                 rebuildWindowLocked(job, h, firstPiece);
             }
             try {
-                if (spaceError) h.pause(); else h.resume();
+                if (spaceError || job.offlinePaused) h.pause(); else h.resume();
             } catch (Throwable ignore) { }
             if (spaceError) return;
             job.ready = true;
+            if (job.offline) {
+                job.offlineState = job.offlinePaused ? "paused" : "downloading";
+            }
             Diag.log("engine", "pronto " + job.infoHash.substring(0, Math.min(8, job.infoHash.length()))
-                    + " arquivo=" + names[selected] + " tam=" + fmtBytes(lens[selected]));
+                    + " arquivo=" + names[selected] + " tam=" + fmtBytes(lens[selected])
+                    + (job.offline ? " (offline " + job.offlineId + ", legendas=" + job.offlineSubIdx.length + ")" : ""));
+            if (job.offline) reportOfflineResolved(job);
+        }
+    }
+
+    /** Escolhe até 6 arquivos de legenda (.srt/.vtt) do torrent e marca as peças deles. */
+    private void pickOfflineSubtitles(TorrentJob job) {
+        int n = job.fileNames.length;
+        List<Integer> candidates = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            if (i == job.selectedIdx) continue;
+            String ext = job.fileExts[i];
+            long len = job.fileLengths[i];
+            if (("srt".equals(ext) || "vtt".equals(ext)) && len > 0 && len <= 4L * 1024 * 1024) {
+                candidates.add(i);
+            }
+        }
+        // Ordena por prioridade de idioma (pt-BR/pt > en > es > restantes) e depois pelo nome.
+        Collections.sort(candidates, (a, b) -> {
+            int la = subLangPriority(subLang(job.fileNames[a])[0]);
+            int lb = subLangPriority(subLang(job.fileNames[b])[0]);
+            if (la != lb) return la - lb;
+            return job.fileNames[a].compareToIgnoreCase(job.fileNames[b]);
+        });
+        int take = Math.min(6, candidates.size());
+        int[] picked = new int[take];
+        synchronized (job.extraWanted) {
+            job.extraWanted.clear();
+            for (int k = 0; k < take; k++) {
+                int idx = candidates.get(k);
+                picked[k] = idx;
+                long fOff = job.fileOffsets[idx];
+                long fLen = Math.max(1L, job.fileLengths[idx]);
+                int first = (int) Math.min(job.numPieces - 1, Math.max(0L, fOff / job.pieceLength));
+                int last = (int) Math.min(job.numPieces - 1, Math.max(0L, (fOff + fLen - 1) / job.pieceLength));
+                for (int p = first; p <= last; p++) job.extraWanted.add(p);
+            }
+        }
+        job.offlineSubIdx = picked;
+    }
+
+    private static int subLangPriority(String lang) {
+        if ("pt-BR".equals(lang)) return 0;
+        if ("pt".equals(lang)) return 1;
+        if ("en".equals(lang)) return 2;
+        if ("es".equals(lang)) return 3;
+        if ("fr".equals(lang)) return 4;
+        if ("de".equals(lang)) return 5;
+        return 9;
+    }
+
+    /** {lang, label} a partir do nome do arquivo de legenda. */
+    static String[] subLang(String fileName) {
+        String base = fileName == null ? "" : fileName;
+        int slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+        if (slash >= 0) base = base.substring(slash + 1);
+        String lower = base.toLowerCase(Locale.US);
+        if (java.util.regex.Pattern.compile("(^|[.\\s_-])(pt[-_]?br|pob|ptbr)([.\\s_-]|$)|portugu[eê]s|brazil|dublado").matcher(lower).find()) {
+            return new String[]{"pt-BR", "Português (BR)"};
+        }
+        if (java.util.regex.Pattern.compile("(^|[.\\s_-])(pt|por)([.\\s_-]|$)|portuguese").matcher(lower).find()) {
+            return new String[]{"pt", "Português"};
+        }
+        if (java.util.regex.Pattern.compile("(^|[.\\s_-])(en|eng)([.\\s_-]|$)|english").matcher(lower).find()) {
+            return new String[]{"en", "English"};
+        }
+        if (java.util.regex.Pattern.compile("(^|[.\\s_-])(es|spa|esp)([.\\s_-]|$)|spanish|español").matcher(lower).find()) {
+            return new String[]{"es", "Español"};
+        }
+        if (java.util.regex.Pattern.compile("(^|[.\\s_-])(fr|fre|fra)([.\\s_-]|$)|french").matcher(lower).find()) {
+            return new String[]{"fr", "Français"};
+        }
+        if (java.util.regex.Pattern.compile("(^|[.\\s_-])(de|ger|deu)([.\\s_-]|$)|german").matcher(lower).find()) {
+            return new String[]{"de", "Deutsch"};
+        }
+        return new String[]{"und", base};
+    }
+
+    private void reportOfflineResolved(TorrentJob job) {
+        if (job.offlineResolvedReported) return;
+        job.offlineResolvedReported = true;
+        OfflineListener l = offlineListener;
+        if (l == null) return;
+        try {
+            JSONObject info = new JSONObject();
+            info.put("selectedIdx", job.selectedIdx);
+            info.put("fileName", job.selectedName);
+            info.put("ext", job.selectedExt);
+            info.put("length", job.selectedLength);
+            info.put("paused", job.offlinePaused);
+            JSONArray subs = new JSONArray();
+            for (int idx : job.offlineSubIdx) {
+                String[] ll = subLang(job.fileNames[idx]);
+                JSONObject s = new JSONObject();
+                s.put("index", idx);
+                s.put("name", job.fileNames[idx]);
+                s.put("lang", ll[0]);
+                s.put("label", ll[1]);
+                subs.put(s);
+            }
+            info.put("subs", subs);
+            l.onOfflineResolved(job.offlineId, info);
+        } catch (Throwable t) {
+            Log.w(TAG, "reportOfflineResolved", t);
+        }
+    }
+
+    private void reportOfflineError(TorrentJob job, String message) {
+        if (job == null || job.offlineErrorReported) return;
+        job.offlineErrorReported = true;
+        job.offlineState = "error";
+        OfflineListener l = offlineListener;
+        if (l != null) {
+            try { l.onOfflineError(job.offlineId, message); } catch (Throwable t) { Log.w(TAG, "reportOfflineError", t); }
         }
     }
 
@@ -668,6 +1179,27 @@ final class TorrentEngine {
     private void rebuildWindowLocked(TorrentJob job, TorrentHandle h, int fromPiece) {
         int numPieces = job.numPieces;
         if (numPieces <= 0) return;
+        if (job.offline) {
+            // Download offline: peças do arquivo escolhido + legendas; todo o resto IGNORE.
+            int f = Math.max(0, Math.min(numPieces - 1, job.selectedFirstPiece));
+            int l = Math.max(f, Math.min(numPieces - 1, job.selectedLastPiece));
+            Priority[] prios = new Priority[numPieces];
+            Arrays.fill(prios, Priority.IGNORE);
+            for (int p = f; p <= l; p++) prios[p] = Priority.DEFAULT;
+            synchronized (job.extraWanted) {
+                for (Integer p : job.extraWanted) {
+                    if (p != null && p >= 0 && p < numPieces) prios[p] = Priority.DEFAULT;
+                }
+            }
+            try {
+                h.prioritizePieces(prios);
+            } catch (Throwable t) {
+                Log.w(TAG, "Falha ao priorizar peças (offline)", t);
+            }
+            job.winStart = f;
+            job.winEnd = l;
+            return;
+        }
         int start = Math.max(0, Math.min(numPieces - 1, fromPiece));
         int ahead = lookaheadPieces(job.pieceLength);
         int end = (int) Math.min((long) numPieces - 1, (long) start + ahead);
