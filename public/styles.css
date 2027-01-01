@@ -308,6 +308,9 @@ img { display: block; max-width: 100%; }
 /* ---------- Seções / fileiras ---------- */
 .sections { padding: 4px 0 46px; position: relative; }
 .section { margin-bottom: 34px; }
+/* "Continuar assistindo" no topo de Filmes/Séries: ocupa a largura toda da página. */
+.catalog-continue { margin: 0 calc(var(--content-pad) * -1) 26px; }
+.catalog-continue .section { margin-bottom: 0; }
 .section-head {
   display: flex; align-items: flex-end; justify-content: space-between; gap: 16px;
   padding: 0 var(--content-pad); margin-bottom: 13px;

@@ -1,6 +1,6 @@
 # EmmanFlix TV — aplicativo para TVs LG webOS
 
-App próprio para TV (pacote `com.emmanflix.tv`, versão `1.0.0`), instalado como `.ipk` via modo desenvolvedor da LG. Interface 100% local (sem CDN, sem o site moderno embutido): telas de Início, Filmes, Séries, Pesquisa com teclado virtual, Minha Lista, Detalhes com temporadas/episódios, Ajustes e player em tela cheia com navegação espacial pelo controle remoto.
+App próprio para TV (pacote `com.emmanflix.tv`, versão `1.0.1`), instalado como `.ipk` via modo desenvolvedor da LG. Interface 100% local (sem CDN, sem o site moderno embutido): telas de Início, Filmes, Séries, Pesquisa com teclado virtual, Minha Lista, Detalhes com temporadas/episódios, Ajustes e player em tela cheia com navegação espacial pelo controle remoto.
 
 ## Arquivo pronto
 
@@ -8,15 +8,15 @@ App próprio para TV (pacote `com.emmanflix.tv`, versão `1.0.0`), instalado com
 | --- | --- |
 | Área de Trabalho | `C:\Users\emmanuel\Desktop\EmmanFlix-TV.ipk` |
 | Raiz do projeto (cópia) | `C:\Users\emmanuel\cinelivre\EmmanFlix-TV.ipk` |
-| Nome original do pacote | `C:\Users\emmanuel\cinelivre\com.emmanflix.tv_1.0.0_all.ipk` |
-| Saída do empacotador | `C:\Users\emmanuel\cinelivre\webos\build\com.emmanflix.tv_1.0.0_all.ipk` |
+| Nome original do pacote | `C:\Users\emmanuel\cinelivre\com.emmanflix.tv_1.0.1_all.ipk` |
+| Saída do empacotador | `C:\Users\emmanuel\cinelivre\webos\build\com.emmanflix.tv_1.0.1_all.ipk` |
 
 O `.ipk` tem cerca de 660 KB (fontes e imagens incluídas), arquitetura `all` (serve para qualquer TV LG webOS 3.0 ou mais nova) e não depende de nenhum outro arquivo além do servidor EmmanFlix acessível pela internet.
 
 ## O que o app faz
 
-- **Início:** destaque (hero) com sinopse traduzida, nota, duração e gêneros; fileiras Em alta, Lançamentos, Filmes populares, Séries populares, Mais bem avaliados e Recomendados; **Continuar assistindo**.
-- **Filmes / Séries:** grade de 7 colunas em 1080p com Populares, Lançamentos e Mais bem avaliados; filtro por gênero ou por ano; **Carregar mais**.
+- **Início:** destaque (hero) com sinopse traduzida, nota, duração e gêneros; **Continuar assistindo em primeiro** (logo abaixo do hero, com foco inicial no primeiro título em andamento, quando existe) e depois as fileiras Em alta, Lançamentos, Filmes populares, Séries populares, Mais bem avaliados e Recomendados.
+- **Filmes / Séries:** **Continuar assistindo no topo** (filtrando filmes ou séries em andamento daquele tipo) e grade de 7 colunas em 1080p com Populares, Lançamentos e Mais bem avaliados; filtro por gênero ou por ano; **Carregar mais**.
 - **Pesquisa:** campo de busca + teclado virtual próprio (letras, números, `?123` para símbolos, Espaço, Apagar, Limpar, Cancelar, Concluir) e abas Todos / Filmes / Séries.
 - **Minha Lista:** Continuar assistindo (com barra de progresso, Assistir e Remover) e títulos salvos.
 - **Detalhes:** backdrop, pôster, título, ano, nota IMDb, duração, classificação indicativa (ClassInd), gêneros clicáveis, sinopse em pt-BR, créditos, Minha Lista, temporadas e episódios com progresso/visto e semelhantes.

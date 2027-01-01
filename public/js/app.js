@@ -2,10 +2,10 @@
 
 import {
   $, $$, api, backdropUrl, debounce, esc, fmtTime, icons, posterUrl, store, toast, translateTexts, yearOf
-} from './api.js?v=132'
-import { closePlayer, isPlayerOpen } from './player.js?v=132'
-import { closePicker, openStreamPicker, isPickerOpen } from './picker.js?v=132'
-import { renderDetail } from './detail.js?v=132'
+} from './api.js?v=133'
+import { closePlayer, isPlayerOpen } from './player.js?v=133'
+import { closePicker, openStreamPicker, isPickerOpen } from './picker.js?v=133'
+import { renderDetail } from './detail.js?v=133'
 
 const viewEl = document.getElementById('view')
 const headerEl = document.getElementById('header')
@@ -616,8 +616,9 @@ async function renderHome (token) {
   const rows = buildHomeRows(heroMeta, null)
   const continueList = store.continueWatching()
   const html = []
-  html.push(rows.map(rowShell).join(''))
+  // "Continuar assistindo" sempre em primeiro, antes de todas as fileiras.
   if (continueList.length) html.push(continueSectionHtml(continueList))
+  html.push(rows.map(rowShell).join(''))
   if (!rows.length) {
     html.push(`<div class="empty-state">
       <span class="empty-icon">${icons.film}</span>
@@ -636,9 +637,8 @@ async function renderHome (token) {
     holder.innerHTML = rowShell(recRow)
     const section = holder.firstElementChild
     if (!section) return
-    const continueSec = $('#continue-section', sections)
-    if (continueSec) sections.insertBefore(section, continueSec)
-    else sections.appendChild(section)
+    // "Continuar assistindo" fica sempre em primeiro; recomendados vão para o fim.
+    sections.appendChild(section)
     attachRowArrows(sections)
     rowMap.set(recRow.key, recRow)
     if ('IntersectionObserver' in window) ensureRowObserver(token).observe(section)
@@ -690,12 +690,19 @@ async function renderCatalog (token, route) {
     done: false
   }
 
+  // "Continuar assistindo" no topo de Filmes/Séries (só o que é do tipo da tela).
+  const catalogContinue = store.continueWatching().filter((e) => e.type === type)
+  const catalogContinueHtml = catalogContinue.length
+    ? `<div class="catalog-continue">${continueSectionHtml(catalogContinue)}</div>`
+    : ''
+
   viewEl.innerHTML = `<div class="page catalog-page">
     <header class="page-head">
       <span class="eyebrow">Catálogo EmmanFlix</span>
       <h1 class="page-title">${label}</h1>
       <p class="page-sub" id="catalogSub">Escolha uma ordenação e refine por filtro.</p>
     </header>
+    ${catalogContinueHtml}
     <div class="catalog-toolbar">
       <div class="toolbar-row">
         <span class="toolbar-label">Ordenar por</span>
@@ -716,6 +723,8 @@ async function renderCatalog (token, route) {
   const filterTabs = $('#genreTabs', viewEl)
   const gridEl = $('#catalogGrid', viewEl)
   const moreEl = $('#loadMoreWrap', viewEl)
+  const contWrap = $('.catalog-continue', viewEl)
+  if (contWrap) attachRowArrows(contWrap)
 
   function currentDef () { return SORT_DEFS.find((d) => d.id === state.sort) || SORT_DEFS[0] }
 

@@ -37,8 +37,12 @@
     TV.Picker.open({ media: media, episode: episode, season: episode ? episode.season : null })
   }
 
-  function continueSectionHtml (list) {
+  function continueSectionHtml (list, opts) {
     if (!list || !list.length) return ''
+    opts = opts || {}
+    var focusPrefix = opts.focusPrefix || 'home:continue:'
+    var sectionId = opts.sectionId || 'continue-section'
+    var rowId = opts.rowId || 'continueRow'
     var cards = ''
     for (var i = 0; i < list.length; i++) {
       var e = list[i]
@@ -47,7 +51,7 @@
       var epCode = e.type === 'series' && e.season !== null && e.season !== undefined ? 'T' + util.pad2(e.season) + ' E' + util.pad2(e.episode) : ''
       var epTitle = e.type === 'series' && e.episodeTitle ? e.episodeTitle : ''
       var sub = [e.type === 'series' ? 'Série' : 'Filme', epCode, epTitle].filter(function (x) { return !!x }).join(' · ')
-      cards += '<button type="button" class="cont-card focusable" data-continue-index="' + i + '" data-focus-key="home:continue:' + i + '" aria-label="Continuar ' + esc(e.name) + '">' +
+      cards += '<button type="button" class="cont-card focusable" data-continue-index="' + i + '" data-focus-key="' + esc(focusPrefix) + i + '" aria-label="Continuar ' + esc(e.name) + '">' +
         '<span class="cont-thumb"><span class="cont-fallback">' + esc(e.name) + '</span>' +
           (poster ? '<img loading="lazy" src="' + esc(poster) + '" alt="" onerror="this.style.display=\'none\'">' : '') +
           '<span class="cont-play-ico">' + UI.icon('play') + '</span>' +
@@ -56,9 +60,9 @@
         '<span class="cont-info"><span class="cont-name">' + esc(e.name) + '</span><span class="cont-sub">' + esc(sub) + ' · ' + esc(util.fmtTime(e.currentTime)) + ' de ' + esc(util.fmtTime(e.duration)) + '</span></span>' +
       '</button>'
     }
-    return '<section class="section" id="continue-section">' +
+    return '<section class="section" id="' + esc(sectionId) + '">' +
       '<div class="section-head"><h2>Continuar assistindo</h2><span class="hint">' + list.length + (list.length === 1 ? ' título' : ' títulos') + '</span></div>' +
-      '<div class="hscroll row-body" id="continueRow">' + cards + '</div>' +
+      '<div class="hscroll row-body" id="' + esc(rowId) + '">' + cards + '</div>' +
     '</section>'
   }
 
@@ -107,7 +111,7 @@
     container.innerHTML =
       '<div class="home-page">' +
         '<section class="hero hero-loading" id="hero">' + skeletonHero() + '</section>' +
-        '<div class="sections" id="sections">' + rowsHtml + continueSectionHtml(cont) + '</div>' +
+        '<div class="sections" id="sections">' + continueSectionHtml(cont) + rowsHtml + '</div>' +
       '</div>'
 
     var heroEl = container.querySelector('#hero')
@@ -307,9 +311,8 @@
         holder.innerHTML = rowShell(rec)
         var section = holder.firstChild
         if (!section) return
-        var continueSec = container.querySelector('#continue-section')
-        if (continueSec && continueSec.parentNode === sections) sections.insertBefore(section, continueSec)
-        else sections.appendChild(section)
+        // "Continuar assistindo" fica sempre em primeiro; recomendados entram no fim.
+        sections.appendChild(section)
         rowState.recommended = { row: rec, section: section, loaded: false, loading: false, metas: null }
         rowOrder.push('recommended')
         maybeLoadRows()
@@ -427,4 +430,6 @@
 
   TV.Views = TV.Views || {}
   TV.Views.home = { render: render }
+  // Reaproveitado pelo catálogo (Filmes/Séries) para mostrar "Continuar assistindo" no topo.
+  TV.continueRow = { html: continueSectionHtml, openEntry: openContinueEntry }
 })(window)

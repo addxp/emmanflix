@@ -3,8 +3,8 @@
 // pontuação de "recomendada": áudio em português, reprodução direta (MP4),
 // codec H.264, 1080p/720p, mais seeds e tamanho razoável.
 
-import { api, esc, fmtBytes, icons, isNativeOffline, offlineKey, parseStream, posterUrl, toast } from './api.js?v=132'
-import { openPlayer } from './player.js?v=132'
+import { api, esc, fmtBytes, icons, isNativeOffline, offlineKey, parseStream, posterUrl, toast } from './api.js?v=133'
+import { openPlayer } from './player.js?v=133'
 
 const DIRECT_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv'])
 const PT_AUDIO_RE = /dublado|dublada|portugu[eê]s|\bpt[-_ ]?br\b|\bptbr\b|\bnacional\b|bludv|dual[.\s_-]?áudio/i

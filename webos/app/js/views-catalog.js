@@ -3,7 +3,7 @@
   'use strict'
 
   var TV = root.TV = root.TV || {}
-  var util = TV.util, UI = TV.UI, Api = TV.Api, Nav = TV.Nav
+  var util = TV.util, UI = TV.UI, Api = TV.Api, Store = TV.store, Nav = TV.Nav
   var esc = util.esc
 
   var SORT_DEFS = [
@@ -55,6 +55,12 @@
       done: false
     }
 
+    // "Continuar assistindo" também no topo de Filmes/Séries (só o que é do tipo da tela).
+    var cont = Store.continueWatching().filter(function (e) { return e.type === type })
+    var contHtml = cont.length && TV.continueRow
+      ? TV.continueRow.html(cont, { focusPrefix: 'catalog:continue:', sectionId: 'catalogContinueSection', rowId: 'catalogContinueRow' })
+      : ''
+
     container.innerHTML =
       '<div class="page catalog-page">' +
         '<header class="page-head">' +
@@ -62,6 +68,7 @@
           '<h1 class="page-title">' + label + '</h1>' +
           '<p class="page-sub" id="catalogSub">Escolha uma ordenação e refine por filtro.</p>' +
         '</header>' +
+        contHtml +
         '<div class="catalog-toolbar">' +
           '<div class="toolbar-row"><span class="toolbar-label">Ordenar por</span><div class="tabs-row hscroll" id="sortTabs" role="tablist"></div></div>' +
           '<div class="toolbar-row"><span class="toolbar-label" id="filterLabel">Gênero</span><div class="tabs-row hscroll" id="filterTabs"></div></div>' +
@@ -251,6 +258,16 @@
       renderFilterTabs()
       loadPage(true, 'filter')
     })
+
+    var contSec = container.querySelector('#catalogContinueSection')
+    if (contSec) {
+      contSec.addEventListener('click', function (e) {
+        var btn = util.closestWithAttr(e.target, 'data-continue-index')
+        if (!btn) return
+        var entry = cont[Number(btn.getAttribute('data-continue-index'))]
+        if (entry) TV.continueRow.openEntry(entry)
+      })
+    }
 
     renderSortTabs()
     renderFilterTabs()
