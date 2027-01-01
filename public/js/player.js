@@ -2,8 +2,8 @@
 // A interface de controles é própria (play/pause, progresso, volume, tela cheia e
 // navegação entre episódios), mas todo o motor de reprodução é o mesmo.
 
-import { $, api, esc, fmtBytes, fmtTime, icons, isNativeTorrent, metaKey, nativeTorrentConfig, progressKey, store, toast } from './api.js'
-import { openStreamPicker } from './picker.js'
+import { $, api, esc, fmtBytes, fmtTime, icons, isNativeTorrent, metaKey, nativeTorrentConfig, progressKey, store, toast } from './api.js?v=130'
+import { openStreamPicker } from './picker.js?v=130'
 
 const DIRECT_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv'])
 const SUB_EXTS = new Set(['srt', 'vtt'])

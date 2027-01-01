@@ -2,10 +2,10 @@
 
 import {
   $, $$, api, backdropUrl, debounce, esc, fmtTime, icons, posterUrl, store, toast, translateTexts, yearOf
-} from './api.js'
-import { closePlayer, isPlayerOpen } from './player.js'
-import { closePicker, openStreamPicker, isPickerOpen } from './picker.js'
-import { renderDetail } from './detail.js'
+} from './api.js?v=130'
+import { closePlayer, isPlayerOpen } from './player.js?v=130'
+import { closePicker, openStreamPicker, isPickerOpen } from './picker.js?v=130'
+import { renderDetail } from './detail.js?v=130'
 
 const viewEl = document.getElementById('view')
 const headerEl = document.getElementById('header')

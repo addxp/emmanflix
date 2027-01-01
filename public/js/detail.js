@@ -2,8 +2,8 @@
 
 import {
   $, api, backdropUrl, certLabel, esc, fmtTime, icons, posterUrl, progressKey, store, toast, translateTexts, yearOf
-} from './api.js'
-import { openStreamPicker } from './picker.js'
+} from './api.js?v=130'
+import { openStreamPicker } from './picker.js?v=130'
 
 const STATUS_PT = {
   'returning series': 'Em andamento',
