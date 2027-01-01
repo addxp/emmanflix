@@ -98,9 +98,15 @@ final class UpdateManager {
             String path = remote.optString("path", "/app/EmmanFlix.apk");
             if (path.isEmpty()) path = "/app/EmmanFlix.apk";
             if (!path.startsWith("/")) path = "/" + path;
-            String apkUrl = remote.optString("url", "");
-            if (apkUrl.isEmpty()) apkUrl = base + path;
             String sha = remote.optString("sha256", "").toLowerCase(Locale.US);
+            String apkUrl = remote.optString("url", "");
+            if (apkUrl.isEmpty()) {
+                // O CDN da hospedagem guarda arquivos estáticos por caminho; um
+                // parâmetro único por versão garante que o APK novo seja baixado
+                // sem esperar o cache expirar.
+                String bust = "v=" + vc + (sha.length() >= 12 ? "-" + sha.substring(0, 12) : "");
+                apkUrl = base + path + (path.contains("?") ? "&" : "?") + bust;
+            }
             long size = remote.optLong("size", 0);
             boolean newer = vc > VERSION_CODE;
             boolean valid = sha.matches("[a-f0-9]{64}") && size > 0;
