@@ -157,7 +157,7 @@ public class MainActivity extends Activity {
     }
 
     private void showStartupReport(final String report) {
-        final String shown = report.length() > 3200 ? report.substring(0, 3200) + "\n…" : report;
+        final String shown = report.length() > 7000 ? report.substring(0, 7000) + "\n…" : report;
         try {
             new AlertDialog.Builder(this)
                     .setTitle(R.string.diag_title)
@@ -194,7 +194,7 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.3.1");
+        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.3.2");
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);

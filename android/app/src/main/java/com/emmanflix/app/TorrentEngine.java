@@ -160,6 +160,18 @@ final class TorrentEngine {
         sp.setMaxMetadataSize(8 * 1024 * 1024);
 
         SessionParams params = new SessionParams(sp);
+        // O backend padrão do libtorrent usa mmap (arquivo mapeado em memória). No
+        // Android 15 o armazenamento do app fica atrás do FUSE do MediaProvider e o
+        // mmap provoca um aborto nativo do processo (SIGABRT/SIGBUS) logo que o
+        // download/leitura de peças começa. O backend POSIX (read/write comuns) é o
+        // recomendado para Android e evita esse fechamento sem aviso.
+        boolean posixDisk = false;
+        try {
+            params.setPosixDiskIO();
+            posixDisk = true;
+        } catch (Throwable t) {
+            Log.w(TAG, "setPosixDiskIO indisponível", t);
+        }
         SessionManager m = new SessionManager();
         m.start(params);
         m.addListener(new AlertListener() {
@@ -205,7 +217,8 @@ final class TorrentEngine {
             try { m.pause(); } catch (Throwable ignore) { }
         }
         Log.i(TAG, "libtorrent iniciado; pasta=" + dir.getAbsolutePath());
-        Diag.log("engine", "libtorrent iniciado; lowRam=" + low + "; pasta=" + dir.getAbsolutePath());
+        Diag.log("engine", "libtorrent iniciado; lowRam=" + low + "; diskIO=" + (posixDisk ? "posix" : "mmap/padrao")
+                + "; heapMax=" + (Runtime.getRuntime().maxMemory() / (1024 * 1024)) + "MB; pasta=" + dir.getAbsolutePath());
     }
 
     /**

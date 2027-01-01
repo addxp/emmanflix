@@ -167,6 +167,8 @@ final class LocalStreamServer {
         } catch (Throwable t) {
             // cliente fechou a conexão ou timeout: normal durante o streaming
             Log.d(TAG, "conexão encerrada: " + t.getMessage());
+            Diag.log("stream", "conexão encerrada: " + t.getClass().getSimpleName()
+                    + (t.getMessage() != null ? " (" + t.getMessage() + ")" : ""));
         } finally {
             try { socket.close(); } catch (IOException ignore) { }
         }
@@ -252,32 +254,47 @@ final class LocalStreamServer {
         out.write(h.toString().getBytes(StandardCharsets.US_ASCII));
         out.flush();
         if (isHead) return;
+        Diag.log("stream", "resposta " + (hasRange ? "206" : "200") + " " + start + "-" + end + "/" + len
+                + " tipo=" + mimeOf(job.selectedExt));
 
         int pieceLen = Math.max(1, job.pieceLength);
         long fileBase = job.selectedOffset;
         long pos = start;
+        long sent = 0;
+        boolean firstSlice = true;
         while (pos <= end) {
-            if (job.removed) break;
+            if (job.removed) {
+                Diag.log("stream", "torrent removido; envio interrompido em " + sent + " bytes");
+                break;
+            }
             int piece = (int) ((fileBase + pos) / pieceLen);
             byte[] slice = engine.readPiece(job, fileIdx, piece, PIECE_TIMEOUT_MS);
             if (slice == null) {
                 engine.markStreamError(job,
                         "Os peers não enviaram dados suficientes a tempo. O torrent pode estar sem seeds.");
+                Diag.log("stream", "peça " + piece + " indisponível (timeout/erro) após " + sent + " bytes");
                 break;
             }
             long sliceStart = job.sliceStart(fileIdx, piece);
             long offL = pos - sliceStart;
             if (offL < 0 || offL >= slice.length) {
                 engine.markStreamError(job, "Falha ao ler os dados do torrent.");
+                Diag.log("stream", "fatia inválida da peça " + piece + " (offset " + offL + ", tamanho " + slice.length + ")");
                 break;
             }
             int off = (int) offL;
             int n = (int) Math.min((long) (slice.length - off), end - pos + 1);
             if (n <= 0) break;
+            if (firstSlice) {
+                Diag.log("stream", "1ª leitura do torrent ok (" + n + " bytes; peça " + piece + ", tamanho " + slice.length + ")");
+                firstSlice = false;
+            }
             out.write(slice, off, n);
             out.flush();
+            sent += n;
             pos += n;
         }
+        Diag.log("stream", "envio encerrado; " + sent + " bytes entregues");
     }
 
     private void handleSubs(OutputStream out, TorrentJob job, int fileIdx, boolean isHead) throws IOException {

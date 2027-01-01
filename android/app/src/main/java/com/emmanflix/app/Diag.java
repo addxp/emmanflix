@@ -1,5 +1,7 @@
 package com.emmanflix.app;
 
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.os.Build;
@@ -19,6 +21,7 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -304,6 +307,150 @@ final class Diag {
     }
 
     /**
+     * Motivo de saídas anteriores do processo, segundo o próprio Android
+     * (ActivityManager.getHistoricalProcessExitReasons, API 30+): distingue falha
+     * nativa, exceção Java, ANR, pouca memória, encerramento pelo usuário/sistema etc.
+     * Para falhas nativas/ANR traz também o início do trace salvo pelo sistema.
+     */
+    private static String readExitReasons(Context context) {
+        if (Build.VERSION.SDK_INT < 30) return "";
+        try {
+            ActivityManager am = (ActivityManager) context.getApplicationContext()
+                    .getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return "";
+            List<ApplicationExitInfo> list = am.getHistoricalProcessExitReasons(
+                    context.getPackageName(), 0, 5);
+            if (list == null || list.isEmpty()) return "";
+            SimpleDateFormat fmt = new SimpleDateFormat("dd/MM HH:mm:ss", Locale.US);
+            StringBuilder sb = new StringBuilder();
+            int shown = 0;
+            boolean traceShown = false;
+            for (int i = 0; i < list.size() && shown < 4; i++) {
+                ApplicationExitInfo info = list.get(i);
+                if (info == null) continue;
+                shown++;
+                int reason = info.getReason();
+                sb.append(fmt.format(new Date(info.getTimestamp())))
+                        .append("  ").append(exitReasonName(reason))
+                        .append("  status=").append(info.getStatus())
+                        .append("  importance=").append(info.getImportance());
+                if (info.getPss() > 0 || info.getRss() > 0) {
+                    sb.append("  pss=").append(info.getPss() / 1024).append("MB")
+                            .append(" rss=").append(info.getRss() / 1024).append("MB");
+                }
+                sb.append('\n');
+                String desc = safeLine(info.getDescription(), 320);
+                if (!desc.isEmpty()) sb.append("   ").append(desc).append('\n');
+                Diag.log("exit", fmt.format(new Date(info.getTimestamp())) + " " + exitReasonName(reason)
+                        + " status=" + info.getStatus() + (desc.isEmpty() ? "" : " — " + desc));
+                if (!traceShown && (reason == ApplicationExitInfo.REASON_CRASH_NATIVE
+                        || reason == ApplicationExitInfo.REASON_CRASH
+                        || reason == ApplicationExitInfo.REASON_ANR)) {
+                    traceShown = true;
+                    String trace = readExitTrace(info);
+                    if (!trace.isEmpty()) {
+                        sb.append("   --- trace do sistema ---\n");
+                        for (String ln : trace.split("\r?\n")) sb.append("   ").append(ln).append('\n');
+                    }
+                }
+            }
+            return sb.toString().trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static String exitReasonName(int reason) {
+        switch (reason) {
+            case ApplicationExitInfo.REASON_EXIT_SELF: return "EXIT_SELF (o app pediu para sair)";
+            case ApplicationExitInfo.REASON_SIGNALED: return "SIGNALED (morto por sinal)";
+            case ApplicationExitInfo.REASON_LOW_MEMORY: return "LOW_MEMORY (sistema sem memória)";
+            case ApplicationExitInfo.REASON_CRASH: return "CRASH (exceção Java)";
+            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "CRASH_NATIVE (falha nativa)";
+            case ApplicationExitInfo.REASON_ANR: return "ANR (app travou)";
+            case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: return "INITIALIZATION_FAILURE";
+            case ApplicationExitInfo.REASON_PERMISSION_CHANGE: return "PERMISSION_CHANGE";
+            case ApplicationExitInfo.REASON_USER_REQUESTED: return "USER_REQUESTED";
+            case ApplicationExitInfo.REASON_USER_STOPPED: return "USER_STOPPED";
+            case ApplicationExitInfo.REASON_DEPENDENCY_DIED: return "DEPENDENCY_DIED";
+            case ApplicationExitInfo.REASON_OTHER: return "OTHER";
+            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "EXCESSIVE_RESOURCE_USAGE";
+            case ApplicationExitInfo.REASON_FREEZER: return "FREEZER";
+            case ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE: return "PACKAGE_STATE_CHANGE";
+            default: return "REASON_" + reason;
+        }
+    }
+
+    private static String readExitTrace(ApplicationExitInfo info) {
+        InputStream in = null;
+        try {
+            in = info.getTraceInputStream();
+            if (in == null) return "";
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] b = new byte[4096];
+            int n;
+            while ((n = in.read(b)) > 0 && buf.size() < 96 * 1024) buf.write(b, 0, n);
+            byte[] raw = buf.toByteArray();
+            if (raw.length == 0) return "";
+            String text;
+            if (info.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE && Build.VERSION.SDK_INT >= 31) {
+                // A partir do Android 12 o tombstone de falha nativa vem em protobuf;
+                // extrai os trechos de texto legível (sinal, mensagem de abort, backtrace).
+                text = printableRuns(raw, 1700);
+                if (!text.isEmpty()) text = "(tombstone em protobuf; trechos legíveis)\n" + text;
+            } else {
+                text = new String(raw, StandardCharsets.UTF_8).trim();
+            }
+            if (text.length() > 1800) text = text.substring(0, 1800) + "\n…";
+            return text;
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Throwable ignore) { }
+            }
+        }
+    }
+
+    private static String printableRuns(byte[] data, int max) {
+        StringBuilder out = new StringBuilder();
+        StringBuilder run = new StringBuilder();
+        for (byte value : data) {
+            int c = value & 0xff;
+            if (c == '\n' || c == '\r' || c == '\t' || (c >= 32 && c < 127)) {
+                run.append((char) c);
+            } else {
+                flushPrintableRun(run, out, max);
+                if (out.length() >= max) break;
+            }
+        }
+        flushPrintableRun(run, out, max);
+        return out.toString().trim();
+    }
+
+    private static void flushPrintableRun(StringBuilder run, StringBuilder out, int max) {
+        if (run.length() >= 4) {
+            String s = run.toString().trim();
+            // Descarta sequências que são só endereços/hexadecimal sem texto.
+            if (s.length() >= 4 && !s.matches("[0-9a-fA-F:., -]+")) {
+                int room = max - out.length();
+                if (room > 1) {
+                    if (s.length() + 1 > room) s = s.substring(0, room - 1);
+                    out.append(s).append('\n');
+                }
+            }
+        }
+        run.setLength(0);
+    }
+
+    private static String safeLine(String raw, int max) {
+        if (raw == null) return "";
+        String s = raw.replace('\r', ' ').replace('\n', ' ').trim();
+        if (s.length() > max) s = s.substring(0, max) + "…";
+        return s;
+    }
+
+    /**
      * Monta o relatório de abertura, se a execução anterior terminou com exceção Java
      * (emmanflix-crash.txt) ou sem aviso (marcador de sessão sobrando — {@code unclean}
      * deve ser lido de wasUnclean() ANTES de markRunning()). Devolve null quando não
@@ -313,13 +460,22 @@ final class Diag {
         String crash = readCrash();
         boolean hadCrash = crash != null && !crash.trim().isEmpty();
         if (!hadCrash && !unclean) return null;
+        String recent = readRecentLog(2800);
         StringBuilder sb = new StringBuilder();
         if (hadCrash) {
             sb.append(crash.trim()).append('\n');
             clearCrash();
         } else {
-            sb.append("O EmmanFlix fechou sozinho na última vez, sem aviso de erro ")
-                    .append("(falha nativa do motor/WebView ou o sistema encerrou o app por falta de memória).\n");
+            boolean duringStream = recent.contains("[stream] GET ") || recent.contains("[stream] resposta ");
+            sb.append("O EmmanFlix fechou sozinho na última vez, sem aviso de erro");
+            if (duringStream) {
+                sb.append(" — o último evento foi o player pedindo o vídeo ao motor nativo");
+            }
+            sb.append(" (falha nativa do motor/WebView ou o sistema encerrou o app por falta de memória).\n");
+        }
+        String exitInfo = readExitReasons(context);
+        if (!exitInfo.isEmpty()) {
+            sb.append("\n--- como o Android encerrou a execução anterior ---\n").append(exitInfo).append('\n');
         }
         String nativeCrash = readNativeCrash();
         if (!nativeCrash.isEmpty()) {
@@ -328,7 +484,7 @@ final class Diag {
         try {
             sb.append('\n').append(deviceLine(context)).append('\n');
         } catch (Throwable ignore) { }
-        sb.append("\n--- últimos eventos ---\n").append(readRecentLog(3200));
+        sb.append("\n--- últimos eventos ---\n").append(recent);
         return sb.toString();
     }
 
