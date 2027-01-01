@@ -86,8 +86,8 @@ export function nativeTorrentConfig () {
   return ne.cfg
 }
 
-function nativeStreamBase (infoHash) {
-  const ne = nativeEngine()
+function nativeStreamBase (infoHash, forceServer = false) {
+  const ne = forceServer ? null : nativeEngine()
   if (!ne) return ''
   try { return String(ne.nb.streamBase(String(infoHash)) || '') } catch { return '' }
 }
@@ -95,13 +95,13 @@ function nativeStreamBase (infoHash) {
 export const api = {
   isNativeTorrent,
   nativeConfig: nativeTorrentConfig,
-  torrentStreamUrl (infoHash, fileIdx, query = '') {
-    const base = nativeStreamBase(infoHash)
+  torrentStreamUrl (infoHash, fileIdx, query = '', forceServer = false) {
+    const base = nativeStreamBase(infoHash, forceServer)
     if (base) return `${base}/stream/${fileIdx}${query}`
     return `/api/torrent/${infoHash}/stream/${fileIdx}${query}`
   },
-  torrentSubsUrl (infoHash, fileIdx) {
-    const base = nativeStreamBase(infoHash)
+  torrentSubsUrl (infoHash, fileIdx, forceServer = false) {
+    const base = nativeStreamBase(infoHash, forceServer)
     if (base) return `${base}/subs/${fileIdx}.vtt`
     return `/api/torrent/${infoHash}/subs/${fileIdx}.vtt`
   },
@@ -118,8 +118,10 @@ export const api = {
   getMeta: (type, id, addon) => getJson(`/api/meta?${new URLSearchParams({ type, id, ...(addon ? { addon } : {}) })}`),
   search: (q) => getJson(`/api/search?${new URLSearchParams({ q })}`),
   getStreams: (type, id) => getJson(`/api/stream?${new URLSearchParams({ type, id })}`),
-  addTorrent (body) {
-    const ne = nativeEngine()
+  // forceServer = true ignora o motor nativo do celular e usa o WebTorrent do
+  // servidor (botão "Tentar pelo servidor" quando o aparelho não reproduz o arquivo).
+  addTorrent (body, forceServer = false) {
+    const ne = forceServer ? null : nativeEngine()
     if (ne) {
       try {
         return Promise.resolve(JSON.parse(ne.nb.addTorrent(JSON.stringify(body || {}))))
@@ -129,8 +131,8 @@ export const api = {
     }
     return getJson('/api/torrent', { method: 'POST', body: JSON.stringify(body) })
   },
-  getTorrent (infoHash) {
-    const ne = nativeEngine()
+  getTorrent (infoHash, forceServer = false) {
+    const ne = forceServer ? null : nativeEngine()
     if (ne) {
       try {
         const status = JSON.parse(ne.nb.torrentStatus(String(infoHash)))
@@ -147,8 +149,8 @@ export const api = {
     }
     return getJson(`/api/torrent/${infoHash}`)
   },
-  removeTorrent (infoHash) {
-    const ne = nativeEngine()
+  removeTorrent (infoHash, forceServer = false) {
+    const ne = forceServer ? null : nativeEngine()
     if (ne) {
       try { ne.nb.removeTorrent(String(infoHash)) } catch { /* ignora */ }
       return Promise.resolve({ ok: true })

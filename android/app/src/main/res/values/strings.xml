@@ -15,4 +15,9 @@
     <string name="retry">Tentar novamente</string>
     <string name="setup_hint">O endereço público do EmmanFlix começa com https:// (padrão: https://emmanflix.squareweb.app). Na mesma rede Wi-Fi do computador, você também pode usar http://192.168.1.108:3000. No celular, o player baixa o torrent direto dos peers no aparelho (motor nativo) e apaga o arquivo ao fechar o vídeo.</string>
     <string name="exit_hint">Pressione voltar novamente para sair</string>
+    <string name="setup_webview_crashed">O motor de vídeo do sistema travou. Toque em Tentar novamente para recarregar o EmmanFlix.</string>
+    <string name="diag_title">O EmmanFlix fechou na última vez</string>
+    <string name="diag_copy">Copiar diagnóstico</string>
+    <string name="diag_close">Fechar</string>
+    <string name="diag_copied">Diagnóstico copiado. Envie para o Emman junto com o modelo do celular.</string>
 </resources>

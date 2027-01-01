@@ -3,7 +3,7 @@
 Aplicativo nativo (WebView) que abre o EmmanFlix em tela cheia, com a interface e o player próprios do EmmanFlix — nada de navegador com barra de endereço. Funciona de qualquer lugar pela **URL pública** (Square Cloud) ou, na mesma rede Wi-Fi, pelo IP local do PC. Desde a **1.2.0** o app tem **motor de torrent embutido (método 2)**: o celular baixa o vídeo direto dos peers e reproduz localmente, sem o vídeo passar pela hospedagem.
 
 - **APK pronto:** `EmmanFlix.apk` (também em `C:\Users\emmanuel\Desktop\EmmanFlix.apk` e `C:\Users\emmanuel\cinelivre\EmmanFlix.apk`)
-- **Pacote:** `com.emmanflix.app` · versão `1.2.1` (versionCode 4)
+- **Pacote:** `com.emmanflix.app` · versão `1.3.0` (versionCode 5)
 - **Requisitos:** Android 7.0+ (API 24), aparelho com ARM (arm64-v8a ou armeabi-v7a — praticamente todos os celulares; emuladores x86_64 não têm o `.so` incluído)
 - **Endereço padrão embutido no app:** atualmente **https://emmanflix.squareweb.app** (Square Cloud). Para trocar, compile com `build-apk.ps1 -ServerUrl https://...`; para voltar ao túnel local do PC, use `tools\atualizar-url.ps1` (lê `data\public-url.txt`).
 - **Assinatura:** chave própria em `keystore/emmanflix.keystore` (PKCS12, alias `emmanflix`, senha `emmanflix`) — guarde-a para publicar atualizações
@@ -32,6 +32,16 @@ Quando o player escolhe uma fonte torrent, em vez de pedir `/api/torrent` ao ser
 - **Sem ffmpeg no celular:** o arquivo é reproduzido como está. MP4/M4V/WebM/MOV/OGV (H.264/AAC etc.) são o caminho garantido; MKV com H.264/AAC costuma funcionar no WebView, mas HEVC/Dolby Vision/AV1 e contêineres exóticos podem falhar (“Erro ao reproduzir” — escolha uma fonte MP4/H.264).
 - Se o motor nativo não subir (aparelho sem ABI compatível, falha inesperada), a ponte não é exposta e o player volta sozinho ao WebTorrent do servidor.
 - A interface (catálogo, addons, API) continua vindo do servidor configurado; o método 2 só muda o caminho do vídeo do torrent.
+
+### Novidades da 1.3.0 (estabilidade em Xiaomi/MIUI e outros aparelhos)
+
+- **Botão “Tentar pelo servidor”** nas telas de erro do modo nativo: encerra o torrent no celular e reproduz a mesma fonte pelo WebTorrent + ffmpeg da Square Cloud (remux; se precisar, “Forçar transcodificação”). Serve para aparelhos cujo player de vídeo não abre certo codec/contêiner (ex.: MKV com HEVC/AC-3) sem trocar de fonte.
+- **WebView à prova de crash (`onRenderProcessGone`):** se o processo de renderização do sistema (o mesmo que decodifica o vídeo) morrer, o app não fecha: a WebView é recriada e aparece a tela “Tentar novamente”.
+- **Tela cheia (HTML5) protegida:** a view entregue pelo WebView é solta do pai antes de ser anexada (evita `IllegalStateException` em versões diferentes do WebView) e qualquer falha vira log em vez de crash.
+- **Diagnóstico local:** exceções não tratadas em Java são gravadas em `emmanflix-crash.txt` e os eventos (motor, página, console JS, tela cheia, WebView) em `emmanflix-diagnostico.log`, na pasta `Android/data/com.emmanflix.app/files/`. Na abertura seguinte, o app mostra um aviso com o relatório e o botão **Copiar diagnóstico**.
+- **Aparelhos com pouca RAM** (`isLowRamDevice` ou memória ≤ 192 MB): cache de peças de 8 MB (em vez de 24 MB), janela de download de 64/32 MB (Wi-Fi/móvel), 50 conexões e 2 torrents ativos.
+- **Remoção segura de torrent:** o `remove()` espera os leitores HTTP em andamento (até 1,5 s) antes de soltar o handle nativo, reduzindo o risco de uso concorrente do handle.
+- O botão “Tentar pelo servidor” depende da página nova (`public/js/api.js` e `player.js`) já publicada pela Square Cloud — o push em `main` dispara o deploy automático.
 
 ## Como compartilhar com os amigos
 
@@ -102,7 +112,8 @@ O APK final fica em `android\EmmanFlix.apk` (~12 MB, `classes.dex` com o app + l
 - **App mostra "Não foi possível conectar":** confira sua internet e se o servidor está no ar (`https://emmanflix.squareweb.app/api/health`). No plano B local (túnel do PC), o PC precisa estar ligado e com o EmmanFlix rodando; confira com `powershell -File tools\status.ps1` e, se a URL mudou, use `tools\atualizar-url.ps1` ou cole a nova URL na tela do app.
 - **Na mesma rede Wi-Fi:** dá para usar `http://192.168.1.108:3000` no app; para isso libere a porta 3000 no firewall (exige administrador):
   `New-NetFirewallRule -DisplayName "EmmanFlix (Node.js)" -Direction Inbound -Protocol TCP -LocalPort 3000 -Action Allow -Profile Private`
-- **Vídeo não inicia no celular (método 2):** prefira fontes MP4/H.264 720p/1080p com seeds; o app não transcodifica no aparelho. Em “Escolher outra fonte”, fontes em MKV/HEVC podem falhar.
+- **Vídeo não inicia no celular (método 2):** prefira fontes MP4/H.264 720p/1080p com seeds; o app não transcodifica no aparelho. Em “Escolher outra fonte”, fontes em MKV/HEVC podem falhar. Se aparecer “Erro ao reproduzir”, toque em **Tentar pelo servidor** para o remux/transcode ser feito pelo ffmpeg da Square Cloud.
+- **App fechou sozinho ao assistir (ex.: Xiaomi/MIUI):** instale a 1.3.0. Se acontecer de novo, abra o app: deve aparecer o aviso “O EmmanFlix fechou na última vez” — toque em **Copiar diagnóstico** e envie o texto junto com o modelo do celular e o título/fonte escolhida (os arquivos também ficam em `Android/data/com.emmanflix.app/files/emmanflix-crash.txt` e `emmanflix-diagnostico.log`). Enquanto isso, escolha uma fonte MP4/H.264 ou use **Tentar pelo servidor**.
 - **"Espaço insuficiente no celular":** o app precisa do tamanho do arquivo + 48 MB livres para evitar encher o armazenamento; libere espaço ou escolha fonte menor/720p.
 - **Quer conferir se o motor nativo está ativo:** no player, a linha de estatísticas mostra “X baixado” (em vez de “X no buffer”) e “Motor torrent do celular” no texto de conexão. Sem a ponte (ou no navegador), o player usa o WebTorrent do servidor como antes.
 - **Vídeo não inicia no navegador/PC:** prefira fontes MP4/H.264 720p/1080p; no servidor o tráfego passa pelo túnel/Square Cloud, então a velocidade depende também da saída da hospedagem.

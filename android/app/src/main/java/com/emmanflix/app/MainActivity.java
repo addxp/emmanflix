@@ -2,7 +2,10 @@ package com.emmanflix.app;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -21,7 +24,9 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -68,6 +73,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Diag.init(this);
+        Diag.installCrashHandler();
         setContentView(R.layout.activity_main);
         applyWindowColors();
 
@@ -85,31 +92,7 @@ public class MainActivity extends Activity {
         serverUrl = normalizeUrl(prefs.getString(KEY_SERVER, defaultServer));
         serverInput.setText(serverUrl);
 
-        WebSettings s = webView.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setDatabaseEnabled(true);
-        s.setMediaPlaybackRequiresUserGesture(false);
-        s.setLoadWithOverviewMode(true);
-        s.setUseWideViewPort(true);
-        s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.2.1");
-
-        CookieManager cookies = CookieManager.getInstance();
-        cookies.setAcceptCookie(true);
-        cookies.setAcceptThirdPartyCookies(webView, true);
-
-        webView.setBackgroundColor(Color.parseColor("#0A0A0D"));
-        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        webView.setVerticalScrollBarEnabled(false);
-        webView.setHorizontalScrollBarEnabled(false);
-
-        webView.setWebViewClient(new EmmanWebClient());
-        chromeClient = new EmmanChromeClient();
-        webView.setWebChromeClient(chromeClient);
+        configureWebView();
 
         startTorrentEngine();
 
@@ -127,6 +110,88 @@ public class MainActivity extends Activity {
         });
 
         loadHome();
+        maybeShowCrashReport();
+    }
+
+    /**
+     * Aplica as configurações e os clientes na WebView atual. Também é chamado
+     * depois de recriar a WebView caso o processo de renderização do sistema morra.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private void configureWebView() {
+        WebSettings s = webView.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.3.0");
+
+        CookieManager cookies = CookieManager.getInstance();
+        cookies.setAcceptCookie(true);
+        cookies.setAcceptThirdPartyCookies(webView, true);
+
+        webView.setBackgroundColor(Color.parseColor("#0A0A0D"));
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setVerticalScrollBarEnabled(false);
+        webView.setHorizontalScrollBarEnabled(false);
+
+        webView.setWebViewClient(new EmmanWebClient());
+        chromeClient = new EmmanChromeClient();
+        webView.setWebChromeClient(chromeClient);
+        if (nativeBridge != null) {
+            webView.addJavascriptInterface(nativeBridge, "EmmanNative");
+        }
+    }
+
+    private void maybeShowCrashReport() {
+        final String crash = Diag.readCrash();
+        if (crash == null || crash.trim().isEmpty()) return;
+        Diag.clearCrash();
+        final String report = crash + "\n--- últimos eventos ---\n" + Diag.readRecentLog(3500);
+        String shown = report.length() > 3200 ? report.substring(0, 3200) + "\n…" : report;
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.diag_title)
+                    .setMessage(shown)
+                    .setPositiveButton(R.string.diag_copy, (dialog, which) -> copyDiag(report))
+                    .setNegativeButton(R.string.diag_close, null)
+                    .show();
+        } catch (Throwable t) {
+            Diag.log("app", "diálogo de diagnóstico falhou: " + t);
+        }
+    }
+
+    private void copyDiag(String text) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("EmmanFlix diagnóstico", text));
+                Toast.makeText(this, R.string.diag_copied, Toast.LENGTH_LONG).show();
+            }
+        } catch (Throwable ignore) { }
+    }
+
+    /** Cria uma WebView nova no lugar da que teve o processo de renderização encerrado. */
+    private void recreateWebView() {
+        try {
+            ViewGroup parent = (ViewGroup) webView.getParent();
+            if (parent != null) parent.removeView(webView);
+        } catch (Throwable ignore) { }
+        try { webView.destroy(); } catch (Throwable ignore) { }
+        WebView fresh = new WebView(this);
+        fresh.setId(R.id.webView);
+        fresh.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        webView = fresh;
+        configureWebView();
+        root.addView(fresh, 0);
+        Diag.log("webview", "WebView recriada");
     }
 
     /**
@@ -143,7 +208,9 @@ public class MainActivity extends Activity {
             webView.addJavascriptInterface(nativeBridge, "EmmanNative");
             torrentEngine.setForeground(true);
             torrentEngine.startAsync();
+            Diag.log("engine", "motor nativo solicitado; porta local " + streamServer.port());
         } catch (Throwable t) {
+            Diag.log("engine", "falha ao preparar o motor nativo: " + t);
             if (streamServer != null) {
                 try { streamServer.stop(); } catch (Throwable ignore) { }
             }
@@ -279,6 +346,7 @@ public class MainActivity extends Activity {
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             pageError = false;
             progressBar.setVisibility(View.VISIBLE);
+            Diag.log("web", "início " + url);
             // Recarregar/navegar para outra página fecha o player: nada de torrent órfão.
             if (torrentEngine != null) {
                 try { torrentEngine.removeAll(); } catch (Throwable ignore) { }
@@ -287,6 +355,7 @@ public class MainActivity extends Activity {
 
         @Override
         public void onPageFinished(WebView view, String url) {
+            Diag.log("web", "fim " + url);
             if (!pageError) {
                 progressBar.setVisibility(View.GONE);
                 hideSetup();
@@ -296,6 +365,7 @@ public class MainActivity extends Activity {
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (request != null && request.isForMainFrame()) {
+                Diag.log("web", "erro " + (error != null ? error.getErrorCode() + " " + error.getDescription() : "?") + " em " + request.getUrl());
                 pageError = true;
                 progressBar.setVisibility(View.GONE);
                 showSetup(getString(R.string.setup_error, serverUrl));
@@ -306,10 +376,28 @@ public class MainActivity extends Activity {
         @SuppressWarnings("deprecation")
         public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
             if (failingUrl != null && failingUrl.startsWith(serverUrl)) {
+                Diag.log("web", "erro " + errorCode + " " + description + " em " + failingUrl);
                 pageError = true;
                 progressBar.setVisibility(View.GONE);
                 showSetup(getString(R.string.setup_error, serverUrl));
             }
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            boolean crashed = detail != null && detail.didCrash();
+            Diag.log("webview", "processo de renderização encerrado (crash=" + crashed + ")");
+            if (webView != view) return true;
+            try {
+                recreateWebView();
+                pageError = true;
+                progressBar.setVisibility(View.GONE);
+                showSetup(getString(R.string.setup_webview_crashed));
+            } catch (Throwable t) {
+                Diag.log("webview", "falha ao recriar a WebView: " + t);
+                finish();
+            }
+            return true;
         }
     }
 
@@ -323,34 +411,66 @@ public class MainActivity extends Activity {
         @Override
         public void onShowCustomView(View view, CustomViewCallback callback) {
             if (customView != null) {
-                callback.onCustomViewHidden();
+                try { callback.onCustomViewHidden(); } catch (Throwable ignore) { }
                 return;
             }
-            customView = view;
-            customViewCallback = callback;
-            fullscreenContainer = new FrameLayout(MainActivity.this);
-            fullscreenContainer.setBackgroundColor(Color.BLACK);
-            fullscreenContainer.addView(view, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            root.addView(fullscreenContainer, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            applyImmersive(true);
+            try {
+                // Algumas versões do WebView entregam a view ainda presa a um pai;
+                // adicionar sem soltar antes derrubava o app ao entrar em tela cheia.
+                if (view != null && view.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) view.getParent()).removeView(view);
+                }
+                customView = view;
+                customViewCallback = callback;
+                fullscreenContainer = new FrameLayout(MainActivity.this);
+                fullscreenContainer.setBackgroundColor(Color.BLACK);
+                fullscreenContainer.addView(view, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                root.addView(fullscreenContainer, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                applyImmersive(true);
+                Diag.log("fullscreen", "entrou");
+            } catch (Throwable t) {
+                Diag.log("fullscreen", "falha ao entrar: " + t);
+                try {
+                    if (fullscreenContainer != null) {
+                        fullscreenContainer.removeAllViews();
+                        root.removeView(fullscreenContainer);
+                    }
+                } catch (Throwable ignore) { }
+                fullscreenContainer = null;
+                customView = null;
+                customViewCallback = null;
+                try { callback.onCustomViewHidden(); } catch (Throwable ignore) { }
+            }
         }
 
         @Override
         public void onHideCustomView() {
             if (customView == null) return;
-            if (fullscreenContainer != null) {
-                fullscreenContainer.removeView(customView);
-                root.removeView(fullscreenContainer);
-                fullscreenContainer = null;
-            }
+            try {
+                if (fullscreenContainer != null) {
+                    fullscreenContainer.removeView(customView);
+                    root.removeView(fullscreenContainer);
+                }
+            } catch (Throwable ignore) { }
+            fullscreenContainer = null;
             customView = null;
             if (customViewCallback != null) {
-                customViewCallback.onCustomViewHidden();
+                try { customViewCallback.onCustomViewHidden(); } catch (Throwable ignore) { }
                 customViewCallback = null;
             }
-            applyImmersive(false);
+            try { applyImmersive(false); } catch (Throwable ignore) { }
+            Diag.log("fullscreen", "saiu");
+        }
+
+        @Override
+        public boolean onConsoleMessage(ConsoleMessage m) {
+            if (m != null) {
+                String level = m.messageLevel() != null ? m.messageLevel().name() : "?";
+                Diag.log("js", level + " " + m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
+            }
+            return true;
         }
     }
 
@@ -446,6 +566,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        Diag.log("app", "onDestroy");
         handler.removeCallbacksAndMessages(null);
         if (streamServer != null) {
             try { streamServer.stop(); } catch (Throwable ignore) { }

@@ -1,5 +1,6 @@
 package com.emmanflix.app;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -90,6 +91,7 @@ final class TorrentEngine {
     private volatile boolean shutdown;
     private volatile String initError;
     private volatile File rootDir;
+    private volatile boolean lowRam;
 
     TorrentEngine(Context context) {
         this.appCtx = context.getApplicationContext();
@@ -117,6 +119,7 @@ final class TorrentEngine {
             } catch (Throwable t) {
                 initError = "Motor torrent indisponível neste aparelho (" + t.getClass().getSimpleName() + ").";
                 Log.e(TAG, "Falha ao iniciar o libtorrent", t);
+                Diag.log("engine", "falha ao iniciar libtorrent: " + t);
             } finally {
                 startLatch.countDown();
             }
@@ -139,14 +142,21 @@ final class TorrentEngine {
         deleteChildren(dir);
         rootDir = dir;
 
+        boolean low = false;
+        try {
+            ActivityManager am = (ActivityManager) appCtx.getSystemService(Context.ACTIVITY_SERVICE);
+            low = am != null && (am.isLowRamDevice() || am.getMemoryClass() <= 192);
+        } catch (Throwable ignore) { }
+        lowRam = low;
+
         SettingsPack sp = new SettingsPack();
         sp.uploadRateLimit(UPLOAD_LIMIT_BYTES_PER_SEC);
         sp.downloadRateLimit(0);
         sp.activeDownloads(2);
         sp.activeSeeds(1);
-        sp.activeLimit(3);
-        sp.connectionsLimit(80);
-        sp.maxPeerlistSize(250);
+        sp.activeLimit(low ? 2 : 3);
+        sp.connectionsLimit(low ? 50 : 80);
+        sp.maxPeerlistSize(low ? 150 : 250);
         sp.setMaxMetadataSize(8 * 1024 * 1024);
 
         SessionParams params = new SessionParams(sp);
@@ -195,6 +205,7 @@ final class TorrentEngine {
             try { m.pause(); } catch (Throwable ignore) { }
         }
         Log.i(TAG, "libtorrent iniciado; pasta=" + dir.getAbsolutePath());
+        Diag.log("engine", "libtorrent iniciado; lowRam=" + low + "; pasta=" + dir.getAbsolutePath());
     }
 
     /**
@@ -355,6 +366,7 @@ final class TorrentEngine {
                     dir.mkdirs();
                 }
                 job = new TorrentJob(hash, magnet.toString(), dir);
+                job.cacheLimitBytes = lowRam ? 8L * 1024 * 1024 : TorrentJob.DEFAULT_CACHE_BYTES;
                 job.name = name.isEmpty() ? null : name;
                 job.requestedIdx = requested;
                 jobs.put(hash, job);
@@ -392,9 +404,11 @@ final class TorrentEngine {
         }
         try {
             m.download(job.magnet, job.dir, TorrentFlags.SEQUENTIAL_DOWNLOAD);
+            Diag.log("engine", "download iniciado " + job.infoHash.substring(0, 8));
         } catch (Throwable t) {
             job.error = "Não foi possível iniciar o torrent: " + safeMessage(t);
             Log.w(TAG, "download", t);
+            Diag.log("engine", "download falhou: " + t);
         }
     }
 
@@ -410,6 +424,17 @@ final class TorrentEngine {
         job.onCacheFlushed();
         try {
             worker.execute(() -> {
+                // Espera os leitores HTTP em andamento (até 1,5 s) antes de soltar o handle:
+                // evita usar o handle nativo enquanto outra thread ainda lê peças.
+                long deadline = System.currentTimeMillis() + 1500;
+                while (job.activeReaders.get() > 0 && System.currentTimeMillis() < deadline) {
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException ignore) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
                 TorrentHandle h = job.handle;
                 SessionManager m = manager;
                 try {
@@ -569,6 +594,7 @@ final class TorrentEngine {
                 job.error = "Espaço insuficiente no celular para este arquivo (" + fmtBytes(job.selectedLength)
                         + "). Libere espaço ou escolha uma fonte menor.";
                 spaceError = true;
+                Diag.log("engine", "sem espaço: precisa " + fmtBytes(job.selectedLength) + ", livre " + fmtBytes(usable));
             }
             if (!spaceError && job.error != null && job.error.startsWith("Espaço insuficiente")) {
                 job.error = null;
@@ -581,6 +607,8 @@ final class TorrentEngine {
             } catch (Throwable ignore) { }
             if (spaceError) return;
             job.ready = true;
+            Diag.log("engine", "pronto " + job.infoHash.substring(0, Math.min(8, job.infoHash.length()))
+                    + " arquivo=" + names[selected] + " tam=" + fmtBytes(lens[selected]));
         }
     }
 
@@ -607,7 +635,13 @@ final class TorrentEngine {
     // ------------------------------------------------------------------
 
     private int lookaheadPieces(int pieceLen) {
-        long budget = "mobile".equals(networkType()) ? LOOKAHEAD_MOBILE_BYTES : LOOKAHEAD_WIFI_BYTES;
+        boolean mobile = "mobile".equals(networkType());
+        long budget;
+        if (lowRam) {
+            budget = mobile ? 32L * 1024 * 1024 : 64L * 1024 * 1024;
+        } else {
+            budget = mobile ? LOOKAHEAD_MOBILE_BYTES : LOOKAHEAD_WIFI_BYTES;
+        }
         int len = Math.max(1, pieceLen);
         int pieces = (int) (budget / len);
         return Math.max(4, Math.min(160, pieces));
@@ -678,7 +712,17 @@ final class TorrentEngine {
      * Retorna null em caso de timeout/erro.
      */
     byte[] readPiece(TorrentJob job, int fileIdx, int piece, long timeoutMs) throws IOException {
-        if (job == null || job.removed) return null;
+        if (job == null) return null;
+        job.activeReaders.incrementAndGet();
+        try {
+            return readPieceInner(job, fileIdx, piece, timeoutMs);
+        } finally {
+            job.activeReaders.decrementAndGet();
+        }
+    }
+
+    private byte[] readPieceInner(TorrentJob job, int fileIdx, int piece, long timeoutMs) throws IOException {
+        if (job.removed) return null;
         if (!awaitReady(job, timeoutMs)) return null;
         TorrentHandle h = job.handle;
         if (h == null || !h.isValid()) return null;

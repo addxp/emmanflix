@@ -8,6 +8,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Estado de um torrent ativo no motor nativo (libtorrent4j): metadados, arquivo
@@ -15,11 +16,15 @@ import java.util.Set;
  * e cache das peças lidas para o servidor HTTP local.
  */
 final class TorrentJob {
-    private static final long MAX_CACHE_BYTES = 24L * 1024 * 1024;
+    static final long DEFAULT_CACHE_BYTES = 24L * 1024 * 1024;
 
     final String infoHash;
     final String magnet;
     final File dir;
+    /** Leitores HTTP em andamento (o remove espera eles saírem antes de soltar o handle). */
+    final AtomicInteger activeReaders = new AtomicInteger();
+    /** Em aparelhos com pouca RAM o cache de peças é menor (definido pelo TorrentEngine). */
+    volatile long cacheLimitBytes = DEFAULT_CACHE_BYTES;
 
     volatile String name;
     volatile int requestedIdx = -1;
@@ -88,13 +93,13 @@ final class TorrentJob {
     }
 
     void cachePut(long key, byte[] data) {
-        if (data == null || data.length == 0 || data.length > MAX_CACHE_BYTES) return;
+        if (data == null || data.length == 0 || data.length > cacheLimitBytes) return;
         synchronized (cacheLock) {
             byte[] old = pieceCache.put(key, data);
             if (old != null) cacheBytes -= old.length;
             cacheBytes += data.length;
             Iterator<Map.Entry<Long, byte[]>> it = pieceCache.entrySet().iterator();
-            while (cacheBytes > MAX_CACHE_BYTES && pieceCache.size() > 1 && it.hasNext()) {
+            while (cacheBytes > cacheLimitBytes && pieceCache.size() > 1 && it.hasNext()) {
                 Map.Entry<Long, byte[]> e = it.next();
                 cacheBytes -= e.getValue().length;
                 it.remove();

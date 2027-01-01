@@ -47,8 +47,10 @@ public final class NativeBridge {
     public String addTorrent(String bodyJson) {
         try {
             JSONObject body = new JSONObject(bodyJson == null || bodyJson.isEmpty() ? "{}" : bodyJson);
+            Diag.log("bridge", "addTorrent " + body.optString("infoHash", "").substring(0, Math.min(8, body.optString("infoHash", "").length())));
             return engine.addTorrent(body).toString();
         } catch (Throwable t) {
+            Diag.log("bridge", "addTorrent falhou: " + t);
             try {
                 JSONObject err = new JSONObject();
                 err.put("ready", false);

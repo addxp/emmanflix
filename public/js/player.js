@@ -37,7 +37,7 @@ export function closePlayer () {
   clearTimers()
   try { saveProgress(s, true) } catch { /* ignora */ }
   try { s.video.pause(); s.video.removeAttribute('src'); s.video.load() } catch { /* ignora */ }
-  if (s.infoHash) api.removeTorrent(s.infoHash).catch(() => {})
+  if (s.infoHash) api.removeTorrent(s.infoHash, Boolean(s.forceServer)).catch(() => {})
   document.removeEventListener('keydown', onKeyDown)
   try {
     if (document.fullscreenElement && s.overlay.contains(document.fullscreenElement)) document.exitFullscreen?.()
@@ -464,6 +464,7 @@ export function openPlayer ({ media, episode = null, season = null, stream }) {
     stream,
     infoHash: null,
     fileIdx: null,
+    forceServer: false,
     ext: '',
     mode: 'direct',
     status: null,
@@ -799,7 +800,7 @@ async function startTorrent (s) {
   clearTimeout(pollTimer); pollTimer = null
   clearTimeout(slowTimer); slowTimer = null
   let connectText = 'Buscando metadados e peers. Isso pode levar alguns segundos.'
-  if (isNativeTorrent()) {
+  if (isNativeTorrent() && !s.forceServer) {
     const cfg = nativeTorrentConfig()
     connectText = cfg && cfg.network === 'mobile'
       ? 'Buscando metadados e peers. Você está em dados móveis: o vídeo será baixado dos peers direto no celular — use Wi-Fi para economizar dados.'
@@ -813,7 +814,7 @@ async function startTorrent (s) {
       fileIdx: stream.fileIdx,
       trackers,
       name: stream.filename || stream.main || ''
-    })
+    }, s.forceServer)
     if (state !== s) return
     s.infoHash = stream.infoHash
     s.status = status
@@ -835,11 +836,11 @@ function schedulePoll (s, delay) {
     if (!hash) return
     let next
     try {
-      next = await api.getTorrent(hash)
+      next = await api.getTorrent(hash, s.forceServer)
     } catch (err) {
       if (state !== s) return
       if (err.status === 404) {
-        showTorrentError(s, isNativeTorrent()
+        showTorrentError(s, isNativeTorrent() && !s.forceServer
           ? 'A fonte foi encerrada no celular. Escolha a fonte novamente.'
           : 'A fonte foi encerrada no servidor. Escolha a fonte novamente.')
         return
@@ -862,7 +863,7 @@ function applyTorrentStatus (s, status) {
     const box = $('#playerStatus', s.overlay)
     if (box && !box.classList.contains('hidden')) {
       const text = box.querySelector('p')
-      const nativeHint = isNativeTorrent()
+      const nativeHint = isNativeTorrent() && !s.forceServer
         ? (nativeTorrentConfig()?.network === 'mobile'
             ? ' O vídeo será baixado direto no celular pelos dados móveis — use Wi-Fi para economizar dados.'
             : ' O vídeo é baixado direto dos peers no celular (motor nativo) e apagado ao fechar o player.')
@@ -904,17 +905,43 @@ function showTorrentError (s, message) {
   clearTimeout(slowTimer); slowTimer = null
   s.failed = true
   const clean = String(message || 'O torrent não respondeu. Ele pode estar sem peers no momento.').replace(/<[^>]*>/g, '')
+  const nativeMode = isNativeTorrent() && !s.forceServer
   setStatus({
     title: 'Não foi possível abrir esta fonte',
     text: esc(clean),
     spinner: false,
     stats: torrentStats(s.status),
     actions: [
-      { label: 'Escolher outra fonte', kind: 'primary', onClick: switchSourceFromPlayer },
+      ...(nativeMode ? [{ label: 'Tentar pelo servidor', kind: 'primary', onClick: switchToServerStream }] : []),
+      { label: 'Escolher outra fonte', kind: nativeMode ? 'ghost' : 'primary', onClick: switchSourceFromPlayer },
       { label: 'Tentar novamente', onClick: retryTorrent },
       ...(s.infoHash && s.mode === 'remux' ? [{ label: 'Forçar transcodificação', onClick: () => switchSourceMode('transcode') }] : [])
     ]
   })
+}
+
+// O aparelho não conseguiu reproduzir o arquivo (codec/contêiner ou pouco espaço):
+// encerra o torrent nativo e recomeça a mesma fonte pelo WebTorrent do servidor,
+// que remuxa/transcodifica com o ffmpeg da nuvem.
+function switchToServerStream () {
+  const s = state
+  if (!s || !s.stream) return
+  const infoHash = s.infoHash
+  clearTimers()
+  try { s.video.pause(); s.video.removeAttribute('src'); s.video.load() } catch { /* ignora */ }
+  if (infoHash) api.removeTorrent(infoHash).catch(() => {})
+  s.forceServer = true
+  s.infoHash = null
+  s.fileIdx = null
+  s.playingPrepared = false
+  s.started = false
+  s.finished = false
+  s.failed = false
+  s.mode = 'direct'
+  s.lastStreamError = null
+  s.lastError = null
+  s.status = null
+  startTorrent(s)
 }
 
 function retryTorrent () {
@@ -956,7 +983,8 @@ function subtitleTracks (s, files) {
 function prepareAndPlay (s, file) {
   const hash = s.infoHash
   const idx = s.fileIdx
-  const native = isNativeTorrent()
+  const forceServer = Boolean(s.forceServer)
+  const native = isNativeTorrent() && !forceServer
   const ffmpegAvailable = native ? false : s.status?.ffmpeg?.available
 
   s.playingPrepared = true
@@ -967,15 +995,15 @@ function prepareAndPlay (s, file) {
     // Método 2: o app baixa o torrent e serve o arquivo em http://127.0.0.1:<porta>.
     // Não há ffmpeg no celular; o player tenta reproduzir o arquivo como está.
     s.mode = 'direct'
-    s.video.src = api.torrentStreamUrl(hash, idx)
+    s.video.src = api.torrentStreamUrl(hash, idx, '', forceServer)
   } else if (s.mode === 'transcode') {
-    s.video.src = api.torrentStreamUrl(hash, idx, '?mode=transcode')
+    s.video.src = api.torrentStreamUrl(hash, idx, '?mode=transcode', forceServer)
   } else if (DIRECT_EXTS.has(s.ext)) {
     s.mode = 'direct'
-    s.video.src = api.torrentStreamUrl(hash, idx)
+    s.video.src = api.torrentStreamUrl(hash, idx, '', forceServer)
   } else if (ffmpegAvailable) {
     s.mode = 'remux'
-    s.video.src = api.torrentStreamUrl(hash, idx, '?mode=remux')
+    s.video.src = api.torrentStreamUrl(hash, idx, '?mode=remux', forceServer)
   } else {
     setStatus({
       title: `Formato .${String(s.ext || '').toUpperCase()} não suportado pelo navegador`,
@@ -1024,7 +1052,7 @@ function prepareAndPlay (s, file) {
     track.kind = 'subtitles'
     track.label = sub.label
     track.srclang = sub.lang === 'und' ? 'und' : sub.lang
-    track.src = api.torrentSubsUrl(hash, sub.index)
+    track.src = api.torrentSubsUrl(hash, sub.index, forceServer)
     s.video.appendChild(track)
   })
 
@@ -1051,7 +1079,7 @@ function prepareAndPlay (s, file) {
 
 function switchSourceMode (mode) {
   const s = state
-  if (!s || !s.infoHash || isNativeTorrent()) return
+  if (!s || !s.infoHash || (isNativeTorrent() && !s.forceServer)) return
   s.playingPrepared = false
   s.mode = mode
   s.failed = false
@@ -1067,14 +1095,17 @@ function onVideoError (s) {
   progressTimer = null
   clearTimeout(waitTimer); waitTimer = null
   clearTimeout(slowTimer); slowTimer = null
-  if (isNativeTorrent()) {
+  if (isNativeTorrent() && !s.forceServer) {
     s.failed = true
     setStatus({
       title: 'Erro ao reproduzir',
-      text: 'O celular não conseguiu reproduzir este arquivo (codec/contêiner incompatível) ou os peers não enviaram dados a tempo. Escolha uma fonte em MP4 (H.264/AAC) ou com mais seeds.',
+      text: 'O celular não conseguiu reproduzir este arquivo (codec/contêiner incompatível com o player do aparelho) ou os peers não enviaram dados a tempo. Tente pelo servidor (o ffmpeg da nuvem remuxa/transcodifica) ou escolha uma fonte em MP4 (H.264/AAC).',
       spinner: false,
       stats: torrentStats(s.status),
-      actions: [{ label: 'Escolher outra fonte', kind: 'primary', onClick: switchSourceFromPlayer }]
+      actions: [
+        { label: 'Tentar pelo servidor', kind: 'primary', onClick: switchToServerStream },
+        { label: 'Escolher outra fonte', onClick: switchSourceFromPlayer }
+      ]
     })
     return
   }
