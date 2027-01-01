@@ -5,8 +5,10 @@
     android:layout_height="match_parent"
     android:background="@color/bg">
 
-    <WebView
-        android:id="@+id/webView"
+    <!-- A WebView é criada em código (ensureWebView): se o componente do sistema
+         falhar, o app mostra a tela de configuração em vez de fechar. -->
+    <FrameLayout
+        android:id="@+id/webViewHost"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 

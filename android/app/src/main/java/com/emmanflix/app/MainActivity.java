@@ -51,7 +51,9 @@ public class MainActivity extends Activity {
     private static final String KEY_SERVER = "server_url";
 
     private FrameLayout root;
+    private FrameLayout webViewHost;
     private WebView webView;
+    private boolean compatibleMode = false;
     private ProgressBar progressBar;
     private View setupPanel;
     private EditText serverInput;
@@ -75,11 +77,14 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         Diag.init(this);
         Diag.installCrashHandler();
+        // Lê o marcador da execução anterior antes de marcar esta como em andamento.
+        final boolean wasUnclean = Diag.wasUnclean();
+        Diag.markRunning();
         setContentView(R.layout.activity_main);
         applyWindowColors();
 
         root = findViewById(R.id.root);
-        webView = findViewById(R.id.webView);
+        webViewHost = findViewById(R.id.webViewHost);
         progressBar = findViewById(R.id.progressBar);
         setupPanel = findViewById(R.id.setupPanel);
         serverInput = findViewById(R.id.serverInput);
@@ -91,10 +96,6 @@ public class MainActivity extends Activity {
         defaultServer = getString(R.string.default_server);
         serverUrl = normalizeUrl(prefs.getString(KEY_SERVER, defaultServer));
         serverInput.setText(serverUrl);
-
-        configureWebView();
-
-        startTorrentEngine();
 
         connectBtn.setOnClickListener(v -> connectFromInput());
         retryBtn.setOnClickListener(v -> {
@@ -109,8 +110,71 @@ public class MainActivity extends Activity {
             return false;
         });
 
+        // Relatório da execução anterior (exceção Java ou fechamento sem aviso) aparece
+        // ANTES de carregar a página e o motor nativo: se o app fechar de novo, o aviso
+        // já foi visto e deu tempo de copiar o diagnóstico.
+        final String report = Diag.buildStartupReport(this, wasUnclean);
+        if (report != null && !report.trim().isEmpty()) {
+            showStartupReport(report);
+        } else {
+            startApp(false);
+        }
+    }
+
+    /** Sobe a interface: WebView configurada, motor nativo (ou não) e a página inicial. */
+    private void startApp(boolean compatibleMode) {
+        this.compatibleMode = compatibleMode;
+        Diag.log("app", "início da interface (modo compatível=" + compatibleMode + ")");
+        if (!ensureWebView()) {
+            showSetup(getString(R.string.webview_unavailable));
+            return;
+        }
+        configureWebView();
+        if (!compatibleMode) startTorrentEngine();
+        else Diag.log("app", "motor nativo desativado nesta execução (modo compatível)");
         loadHome();
-        maybeShowCrashReport();
+    }
+
+    /**
+     * Cria a WebView sob demanda. Se o componente do sistema (Android System WebView)
+     * falhar ao iniciar, o app não fecha: mostra a tela de configuração com o aviso.
+     */
+    private boolean ensureWebView() {
+        if (webView != null) return true;
+        try {
+            WebView fresh = new WebView(this);
+            fresh.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            fresh.setBackgroundColor(Color.parseColor("#0A0A0D"));
+            webViewHost.addView(fresh, 0);
+            webView = fresh;
+            return true;
+        } catch (Throwable t) {
+            Diag.log("webview", "falha ao criar a WebView: " + t);
+            webView = null;
+            return false;
+        }
+    }
+
+    private void showStartupReport(final String report) {
+        final String shown = report.length() > 3200 ? report.substring(0, 3200) + "\n…" : report;
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.diag_title)
+                    .setMessage(shown)
+                    .setCancelable(false)
+                    .setPositiveButton(R.string.diag_copy, (dialog, which) -> {
+                        copyDiag(report);
+                        startApp(false);
+                    })
+                    .setNeutralButton(R.string.diag_safe_mode, (dialog, which) -> startApp(true))
+                    .setNegativeButton(R.string.diag_continue, (dialog, which) -> startApp(false))
+                    .show();
+            Diag.log("app", "relatório de diagnóstico exibido (" + report.length() + " chars)");
+        } catch (Throwable t) {
+            Diag.log("app", "diálogo de diagnóstico falhou: " + t);
+            startApp(false);
+        }
     }
 
     /**
@@ -130,7 +194,7 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.3.0");
+        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.3.1");
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -149,24 +213,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void maybeShowCrashReport() {
-        final String crash = Diag.readCrash();
-        if (crash == null || crash.trim().isEmpty()) return;
-        Diag.clearCrash();
-        final String report = crash + "\n--- últimos eventos ---\n" + Diag.readRecentLog(3500);
-        String shown = report.length() > 3200 ? report.substring(0, 3200) + "\n…" : report;
-        try {
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.diag_title)
-                    .setMessage(shown)
-                    .setPositiveButton(R.string.diag_copy, (dialog, which) -> copyDiag(report))
-                    .setNegativeButton(R.string.diag_close, null)
-                    .show();
-        } catch (Throwable t) {
-            Diag.log("app", "diálogo de diagnóstico falhou: " + t);
-        }
-    }
-
     private void copyDiag(String text) {
         try {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -178,20 +224,17 @@ public class MainActivity extends Activity {
     }
 
     /** Cria uma WebView nova no lugar da que teve o processo de renderização encerrado. */
-    private void recreateWebView() {
+    private boolean recreateWebView() {
         try {
             ViewGroup parent = (ViewGroup) webView.getParent();
             if (parent != null) parent.removeView(webView);
         } catch (Throwable ignore) { }
         try { webView.destroy(); } catch (Throwable ignore) { }
-        WebView fresh = new WebView(this);
-        fresh.setId(R.id.webView);
-        fresh.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        webView = fresh;
+        webView = null;
+        if (!ensureWebView()) return false;
         configureWebView();
-        root.addView(fresh, 0);
         Diag.log("webview", "WebView recriada");
+        return true;
     }
 
     /**
@@ -245,11 +288,26 @@ public class MainActivity extends Activity {
     }
 
     private void loadHome() {
+        if (webView == null) {
+            if (!ensureWebView()) {
+                showSetup(getString(R.string.webview_unavailable));
+                return;
+            }
+            configureWebView();
+            if (!compatibleMode && torrentEngine == null) startTorrentEngine();
+        }
         pageError = false;
         hideSetup();
         progressBar.setVisibility(View.VISIBLE);
         progressBar.setProgress(0);
-        webView.loadUrl(serverUrl + "/#/");
+        try {
+            webView.loadUrl(serverUrl + "/#/");
+        } catch (Throwable t) {
+            Diag.log("web", "falha ao carregar " + serverUrl + ": " + t);
+            pageError = true;
+            progressBar.setVisibility(View.GONE);
+            showSetup(getString(R.string.setup_error, serverUrl));
+        }
     }
 
     private String normalizeUrl(String raw) {
@@ -275,12 +333,12 @@ public class MainActivity extends Activity {
     private void showSetup(String message) {
         setupMessage.setText(message);
         setupPanel.setVisibility(View.VISIBLE);
-        webView.setVisibility(View.INVISIBLE);
+        if (webView != null) webView.setVisibility(View.INVISIBLE);
     }
 
     private void hideSetup() {
         setupPanel.setVisibility(View.GONE);
-        webView.setVisibility(View.VISIBLE);
+        if (webView != null) webView.setVisibility(View.VISIBLE);
     }
 
     private void hideKeyboard() {
@@ -389,13 +447,18 @@ public class MainActivity extends Activity {
             Diag.log("webview", "processo de renderização encerrado (crash=" + crashed + ")");
             if (webView != view) return true;
             try {
-                recreateWebView();
+                if (!recreateWebView()) {
+                    pageError = true;
+                    progressBar.setVisibility(View.GONE);
+                    showSetup(getString(R.string.webview_unavailable));
+                    return true;
+                }
                 pageError = true;
                 progressBar.setVisibility(View.GONE);
                 showSetup(getString(R.string.setup_webview_crashed));
             } catch (Throwable t) {
                 Diag.log("webview", "falha ao recriar a WebView: " + t);
-                finish();
+                showSetup(getString(R.string.webview_unavailable));
             }
             return true;
         }
@@ -517,7 +580,7 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
-        if (webView.canGoBack()) {
+        if (webView != null && webView.canGoBack()) {
             webView.goBack();
             return;
         }
@@ -533,6 +596,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        // Em primeiro plano de novo (voltou do segundo plano): volta a marcar a sessão
+        // como em andamento para detectar um fechamento sem aviso.
+        Diag.markRunning();
         if (torrentEngine != null) {
             try { torrentEngine.setForeground(true); } catch (Throwable ignore) { }
         }
@@ -541,6 +607,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         // App foi para segundo plano: pausa o torrent para não gastar dados/bateria.
+        // Também conta como saída limpa (se o sistema matar o processo depois, não é falha).
+        Diag.log("app", "onStop");
+        Diag.markCleanExit();
         if (torrentEngine != null) {
             try { torrentEngine.setForeground(false); } catch (Throwable ignore) { }
         }
@@ -567,6 +636,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         Diag.log("app", "onDestroy");
+        Diag.markCleanExit();
         handler.removeCallbacksAndMessages(null);
         if (streamServer != null) {
             try { streamServer.stop(); } catch (Throwable ignore) { }

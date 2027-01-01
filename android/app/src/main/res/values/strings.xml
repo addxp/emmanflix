@@ -19,5 +19,8 @@
     <string name="diag_title">O EmmanFlix fechou na última vez</string>
     <string name="diag_copy">Copiar diagnóstico</string>
     <string name="diag_close">Fechar</string>
+    <string name="diag_continue">Continuar</string>
+    <string name="diag_safe_mode">Sem motor nativo</string>
     <string name="diag_copied">Diagnóstico copiado. Envie para o Emman junto com o modelo do celular.</string>
+    <string name="webview_unavailable">Não foi possível iniciar o Android System WebView deste aparelho. Atualize o componente “Android System WebView” (Play Store ou Configurações do aparelho) e toque em Tentar novamente.</string>
 </resources>

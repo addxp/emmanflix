@@ -7,9 +7,11 @@ import android.os.Process;
 import android.util.Log;
 import android.webkit.WebView;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.RandomAccessFile;
@@ -24,6 +26,13 @@ import java.util.Locale;
  * da página, console JS, tela cheia, falhas de renderização do WebView) e o stack
  * trace de qualquer exceção não tratada em arquivos na pasta privada do app, para
  * descobrir por que o app fechou em um aparelho específico.
+ *
+ * Também detecta fechamento sem aviso: um marcador (emmanflix-sessao.txt) fica no
+ * disco enquanto o app está em primeiro plano e é apagado quando ele vai para
+ * segundo plano ou fecha normalmente. Se o processo morrer antes disso (falha
+ * nativa no motor torrent/WebView, falta de memória, encerramento pelo sistema),
+ * o marcador sobra e a abertura seguinte mostra o relatório com os últimos eventos
+ * e o sinal nativo lido do logcat.
  */
 final class Diag {
     private static final String TAG = "EmmanFlixDiag";
@@ -35,6 +44,7 @@ final class Diag {
     private static File dir;
     private static File logFile;
     private static File crashFile;
+    private static File sessionFile;
     private static boolean crashHandlerInstalled;
 
     private Diag() { }
@@ -49,6 +59,7 @@ final class Diag {
                     dir = base;
                     logFile = new File(base, "emmanflix-diagnostico.log");
                     crashFile = new File(base, "emmanflix-crash.txt");
+                    sessionFile = new File(base, "emmanflix-sessao.txt");
                 } catch (Throwable t) {
                     Log.w(TAG, "init", t);
                 }
@@ -199,6 +210,126 @@ final class Diag {
                 crashFile.delete();
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Detecção de fechamento sem aviso (falha nativa, falta de memória etc.)
+    // ------------------------------------------------------------------
+
+    /** Marca que o app está em primeiro plano; apagado em onStop/onDestroy normais. */
+    static void markRunning() {
+        synchronized (LOCK) {
+            if (sessionFile == null) return;
+            try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(sessionFile, false), StandardCharsets.UTF_8)) {
+                w.write(FULL.format(new Date()));
+            } catch (Throwable t) {
+                Log.w(TAG, "markRunning", t);
+            }
+        }
+    }
+
+    /** Saída normal: app foi para segundo plano ou fechou pelo usuário. */
+    static void markCleanExit() {
+        synchronized (LOCK) {
+            if (sessionFile != null) {
+                //noinspection ResultOfMethodCallIgnored
+                sessionFile.delete();
+            }
+        }
+    }
+
+    /** true se a execução anterior não terminou de forma limpa. */
+    static boolean wasUnclean() {
+        synchronized (LOCK) {
+            return sessionFile != null && sessionFile.isFile();
+        }
+    }
+
+    /**
+     * Lê o buffer de falhas do logcat (crash nativo do libtorrent4j, WebView, GPU...).
+     * O Android só entrega linhas do próprio app; se não permitir, devolve "".
+     */
+    private static String readNativeCrash() {
+        java.lang.Process proc = null;
+        try {
+            proc = new ProcessBuilder("logcat", "-d", "-b", "crash", "-v", "brief")
+                    .redirectErrorStream(true).start();
+            final InputStream in = proc.getInputStream();
+            final ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            final java.lang.Process p = proc;
+            Thread reader = new Thread(() -> {
+                byte[] b = new byte[4096];
+                try {
+                    int n;
+                    while ((n = in.read(b)) > 0 && buf.size() < 64 * 1024) buf.write(b, 0, n);
+                } catch (Throwable ignore) { }
+            }, "emman-logcat");
+            reader.setDaemon(true);
+            reader.start();
+            Thread killer = new Thread(() -> {
+                try { Thread.sleep(900); } catch (InterruptedException ignore) { return; }
+                try { p.destroy(); } catch (Throwable ignore) { }
+            }, "emman-logcat-kill");
+            killer.setDaemon(true);
+            killer.start();
+            try {
+                proc.waitFor();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            reader.join(200);
+            String all = buf.toString("UTF-8");
+            String[] lines = all.split("\r?\n");
+            StringBuilder picked = new StringBuilder();
+            int count = 0;
+            for (int i = 0; i < lines.length && count < 16; i++) {
+                String ln = lines[i];
+                boolean ours = ln.contains("com.emmanflix.app") || ln.contains("EmmanFlix")
+                        || ln.contains("emman-torrent") || ln.contains("emman-stream");
+                if (!ours && !(count > 0 && (ln.contains("Fatal signal") || ln.contains("Abort message")
+                        || ln.contains("backtrace") || ln.contains("signal ") || ln.trim().startsWith("#")
+                        || ln.contains("Cause:") || ln.contains(">>>") || ln.contains("Build fingerprint")))) continue;
+                if (picked.length() + ln.length() > 1500) break;
+                picked.append(ln).append('\n');
+                count++;
+            }
+            return picked.toString().trim();
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (proc != null) {
+                try { proc.destroy(); } catch (Throwable ignore) { }
+            }
+        }
+    }
+
+    /**
+     * Monta o relatório de abertura, se a execução anterior terminou com exceção Java
+     * (emmanflix-crash.txt) ou sem aviso (marcador de sessão sobrando — {@code unclean}
+     * deve ser lido de wasUnclean() ANTES de markRunning()). Devolve null quando não
+     * há nada a mostrar.
+     */
+    static String buildStartupReport(Context context, boolean unclean) {
+        String crash = readCrash();
+        boolean hadCrash = crash != null && !crash.trim().isEmpty();
+        if (!hadCrash && !unclean) return null;
+        StringBuilder sb = new StringBuilder();
+        if (hadCrash) {
+            sb.append(crash.trim()).append('\n');
+            clearCrash();
+        } else {
+            sb.append("O EmmanFlix fechou sozinho na última vez, sem aviso de erro ")
+                    .append("(falha nativa do motor/WebView ou o sistema encerrou o app por falta de memória).\n");
+        }
+        String nativeCrash = readNativeCrash();
+        if (!nativeCrash.isEmpty()) {
+            sb.append("\n--- falha nativa (logcat) ---\n").append(nativeCrash).append('\n');
+        }
+        try {
+            sb.append('\n').append(deviceLine(context)).append('\n');
+        } catch (Throwable ignore) { }
+        sb.append("\n--- últimos eventos ---\n").append(readRecentLog(3200));
+        return sb.toString();
     }
 
     static String time() {

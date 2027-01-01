@@ -121,6 +121,9 @@ final class LocalStreamServer {
             int q = target.indexOf('?');
             if (q >= 0) target = target.substring(0, q);
             boolean isHead = "HEAD".equals(method);
+            if (!"OPTIONS".equals(method)) {
+                Diag.log("stream", method + " " + target + (range != null ? " [" + range + "]" : ""));
+            }
 
             if ("OPTIONS".equals(method)) {
                 String headers = "HTTP/1.1 204 No Content\r\n" +
