@@ -3,7 +3,7 @@
 # Com -ServerUrl, grava o endereço em default_server (strings.xml) antes de compilar.
 # O motor de torrent nativo (libtorrent4j) é baixado do Maven Central por fetch-torrent-libs.ps1
 # na primeira compilação (fica em .toolchain\libs, fora do git).
-param([string]$ServerUrl = '')
+param([string]$ServerUrl = '', [string]$VersionName = '1.5.0', [int]$VersionCode = 9)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $tc = Join-Path $root '.toolchain'
@@ -26,6 +26,24 @@ if (-not ((Test-Path $libCore) -and (Test-Path $libArm64) -and (Test-Path $libAr
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao baixar as bibliotecas do libtorrent4j' }
 }
 
+# ---- player nativo (ExoPlayer 2.17.1 + Guava) ----
+$playerJars = @(
+    (Join-Path $libsDir 'exoplayer-core-2.17.1.jar'),
+    (Join-Path $libsDir 'exoplayer-common-2.17.1.jar'),
+    (Join-Path $libsDir 'exoplayer-datasource-2.17.1.jar'),
+    (Join-Path $libsDir 'exoplayer-decoder-2.17.1.jar'),
+    (Join-Path $libsDir 'exoplayer-extractor-2.17.1.jar'),
+    (Join-Path $libsDir 'exoplayer-database-2.17.1.jar'),
+    (Join-Path $libsDir 'guava-31.0.1-android.jar'),
+    (Join-Path $libsDir 'failureaccess-1.0.1.jar')
+)
+$missingPlayer = $playerJars | Where-Object { -not (Test-Path $_) }
+if ($missingPlayer.Count -gt 0) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'fetch-player-libs.ps1') -Version '2.17.1'
+    if ($LASTEXITCODE -ne 0) { throw 'Falha ao baixar as bibliotecas do player nativo (ExoPlayer)' }
+}
+$playerCp = $playerJars -join ';'
+
 $src = Join-Path $root 'app\src\main'
 if ($ServerUrl) {
     $stringsPath = Join-Path $src 'res\values\strings.xml'
@@ -42,18 +60,18 @@ New-Item -ItemType Directory -Force (Join-Path $build 'gen'), (Join-Path $build 
 & "$bt\aapt2.exe" compile --dir (Join-Path $src 'res') -o (Join-Path $build 'res.zip')
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile falhou' }
 
-& "$bt\aapt2.exe" link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $src 'AndroidManifest.xml') -R (Join-Path $build 'res.zip') -A (Join-Path $src 'assets') --java (Join-Path $build 'gen') --min-sdk-version 24 --target-sdk-version 34 --version-code 8 --version-name 1.4.0 --auto-add-overlay
+& "$bt\aapt2.exe" link -o (Join-Path $build 'base.apk') -I $androidJar --manifest (Join-Path $src 'AndroidManifest.xml') -R (Join-Path $build 'res.zip') -A (Join-Path $src 'assets') --java (Join-Path $build 'gen') --min-sdk-version 24 --target-sdk-version 34 --version-code $VersionCode --version-name $VersionName --auto-add-overlay
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link falhou' }
 
 $javaFiles = @()
 $javaFiles += Get-ChildItem (Join-Path $src 'java') -Recurse -Filter *.java | ForEach-Object { $_.FullName }
 $javaFiles += (Join-Path $build 'gen\com\emmanflix\app\R.java')
-& "$jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -classpath "$androidJar;$libCore" -d (Join-Path $build 'classes') @javaFiles
+& "$jdk\bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -classpath "$androidJar;$libCore;$playerCp" -d (Join-Path $build 'classes') @javaFiles
 if ($LASTEXITCODE -ne 0) { throw 'javac falhou' }
 
 $classFiles = Get-ChildItem (Join-Path $build 'classes') -Recurse -Filter *.class | ForEach-Object { $_.FullName }
-# d8: classes do app + classes do libtorrent4j (o JAR Android de cada ABI só traz o .so)
-& "$bt\d8.bat" --lib $androidJar --min-api 24 --output (Join-Path $build 'dex') @classFiles $libCore
+# d8: classes do app + libtorrent4j (o JAR Android de cada ABI só traz o .so) + ExoPlayer/Guava
+& "$bt\d8.bat" --lib $androidJar --min-api 24 --output (Join-Path $build 'dex') @classFiles $libCore @playerJars
 if ($LASTEXITCODE -ne 0) { throw 'd8 falhou' }
 
 # extrai os .so (arm64-v8a e armeabi-v7a) dos JARs de nativos
@@ -67,8 +85,12 @@ try {
 } finally { Pop-Location }
 
 Copy-Item (Join-Path $build 'base.apk') (Join-Path $build 'unaligned.apk')
-& "$jdk\bin\jar.exe" uf (Join-Path $build 'unaligned.apk') -C (Join-Path $build 'dex') classes.dex
-if ($LASTEXITCODE -ne 0) { throw 'jar falhou ao inserir classes.dex' }
+$dexFiles = Get-ChildItem (Join-Path $build 'dex') -Filter 'classes*.dex' | Sort-Object Name
+foreach ($dex in $dexFiles) {
+    & "$jdk\bin\jar.exe" uf (Join-Path $build 'unaligned.apk') -C (Join-Path $build 'dex') $dex.Name
+    if ($LASTEXITCODE -ne 0) { throw ("jar falhou ao inserir " + $dex.Name) }
+}
+Write-Output ("DEX: {0}" -f (($dexFiles | ForEach-Object { $_.Name }) -join ', '))
 & "$jdk\bin\jar.exe" uf (Join-Path $build 'unaligned.apk') -C $nativesDir lib
 if ($LASTEXITCODE -ne 0) { throw 'jar falhou ao inserir as bibliotecas nativas' }
 
@@ -101,3 +123,23 @@ if ($desktop -and (Test-Path $desktop)) {
     Copy-Item $apk $d -Force
     Write-Output ("Copia: {0}" -f $d)
 }
+
+# ---- publicação da atualização dentro do app: public/app/EmmanFlix.apk + version.json ----
+$repoRoot = Split-Path $root -Parent
+$publicApp = Join-Path $repoRoot 'public\app'
+New-Item -ItemType Directory -Force $publicApp | Out-Null
+Copy-Item $apk (Join-Path $publicApp 'EmmanFlix.apk') -Force
+$sha = (Get-FileHash $apk -Algorithm SHA256).Hash.ToLowerInvariant()
+$size = (Get-Item $apk).Length
+$versionInfo = [ordered]@{
+    version = $VersionName
+    versionCode = $VersionCode
+    path = '/app/EmmanFlix.apk'
+    sha256 = $sha
+    size = $size
+    publishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    notes = 'Player nativo (MKV/HEVC/legendas embutidas), downloads em segundo plano com notificação, PiP e áudio em segundo plano, fila "Preparar viagem" e atualização dentro do app.'
+}
+$json = $versionInfo | ConvertTo-Json -Depth 4
+[System.IO.File]::WriteAllText((Join-Path $publicApp 'version.json'), $json, (New-Object System.Text.UTF8Encoding $false))
+Write-Output ("Publicado: {0} ({1} bytes, sha256 {2})" -f (Join-Path $publicApp 'EmmanFlix.apk'), $size, $sha)

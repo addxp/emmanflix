@@ -1,5 +1,6 @@
 package com.emmanflix.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -10,6 +11,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
@@ -55,6 +57,10 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     private static final String PREFS = "emmanflix";
     private static final String KEY_SERVER = "server_url";
+    static final String EXTRA_OPEN_OFFLINE = "open_offline_id";
+    static final String EXTRA_OPEN_DOWNLOADS = "open_downloads";
+    static final String EXTRA_OPEN_NATIVE_STREAM = "open_native_stream";
+    private static final int REQ_NOTIFICATIONS = 91;
 
     private FrameLayout root;
     private FrameLayout webViewHost;
@@ -86,6 +92,8 @@ public class MainActivity extends Activity {
     private String serverUrl;
     private String defaultServer;
     private boolean pageError = false;
+    private boolean updateChecked = false;
+    private boolean engineReused = false;
     private long lastBackPress = 0L;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -95,6 +103,9 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         Diag.init(this);
         Diag.installCrashHandler();
+        EngineHolder.setActivity(this);
+        Notifications.ensureChannels(this);
+        requestNotificationPermission();
         // Lê o marcador da execução anterior antes de marcar esta como em andamento.
         final boolean wasUnclean = Diag.wasUnclean();
         Diag.markRunning();
@@ -153,6 +164,64 @@ public class MainActivity extends Activity {
         setupNative(compatibleMode);
         selectTab(0);
         loadHome();
+        handleLaunchIntent(getIntent());
+        maybeAutoCheckUpdate();
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        try {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
+            }
+        } catch (Throwable ignore) { }
+    }
+
+    private void maybeAutoCheckUpdate() {
+        if (updateChecked) return;
+        updateChecked = true;
+        handler.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            try {
+                UpdateManager.checkAndPrompt(this, true);
+            } catch (Throwable t) {
+                Diag.log("update", "verificação automática falhou: " + t);
+            }
+        }, 1500);
+    }
+
+    /** Abre a aba/player pedidos pela notificação (download concluído, toque na notificação). */
+    private void handleLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        try {
+            String openId = intent.getStringExtra(EXTRA_OPEN_OFFLINE);
+            if (openId != null && !openId.isEmpty()) {
+                intent.removeExtra(EXTRA_OPEN_OFFLINE);
+                selectTab(1);
+                final String id = openId;
+                handler.postDelayed(() -> {
+                    if (!isFinishing()) openOfflinePlayer(id);
+                }, 350);
+                return;
+            }
+            if (intent.hasExtra(EXTRA_OPEN_DOWNLOADS)) {
+                intent.removeExtra(EXTRA_OPEN_DOWNLOADS);
+                selectTab(1);
+            }
+            if (intent.hasExtra(EXTRA_OPEN_NATIVE_STREAM)) {
+                String payload = intent.getStringExtra(EXTRA_OPEN_NATIVE_STREAM);
+                intent.removeExtra(EXTRA_OPEN_NATIVE_STREAM);
+                if (payload != null && !payload.isEmpty()) {
+                    try {
+                        NativePlayerActivity.openStream(this, payload);
+                    } catch (Throwable t) {
+                        Diag.log("app", "não foi possível abrir o player nativo pelo aviso: " + t);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Diag.log("app", "falha ao tratar o intent de abertura: " + t);
+        }
     }
 
     /** Prepara as abas nativas (EmmanFlix | Baixados) e a tela de downloads offline. */
@@ -168,10 +237,17 @@ public class MainActivity extends Activity {
         tabDownloads.setOnClickListener(v -> selectTab(1));
         try {
             getLayoutInflater().inflate(R.layout.view_downloads, (ViewGroup) downloadsPanel, true);
-            LinearLayout list = downloadsPanel.findViewById(R.id.downloadsList);
-            TextView empty = downloadsPanel.findViewById(R.id.downloadsEmpty);
-            TextView summary = downloadsPanel.findViewById(R.id.downloadsSummary);
-            offlinePanel = new DownloadsPanel(this, null, this::openOfflinePlayer, list, empty, summary);
+            offlinePanel = new DownloadsPanel(this, null, new DownloadsPanel.Host() {
+                @Override
+                public void onPlayOffline(String id) {
+                    openOfflinePlayer(id);
+                }
+
+                @Override
+                public void onCheckUpdate() {
+                    UpdateManager.checkAndPrompt(MainActivity.this, false);
+                }
+            }, downloadsPanel);
         } catch (Throwable t) {
             Diag.log("offline", "falha ao montar a aba Baixados: " + t);
             offlinePanel = null;
@@ -227,7 +303,26 @@ public class MainActivity extends Activity {
      * A reprodução fica 100% no celular: o arquivo já está na pasta offline/.
      */
     private void openOfflinePlayer(final String id) {
-        if (offlineManager == null || streamServer == null) {
+        if (offlineManager == null) {
+            Toast.makeText(this, R.string.offline_player_unavailable, Toast.LENGTH_LONG).show();
+            return;
+        }
+        JSONObject nativeItem = offlineManager.nativePlayItem(id);
+        if (nativeItem == null) {
+            Toast.makeText(this, R.string.offline_missing, Toast.LENGTH_LONG).show();
+            if (offlinePanel != null) offlinePanel.refresh(true);
+            return;
+        }
+        // 1) Player nativo (ExoPlayer): MKV/HEVC/AV1, faixas de áudio, legendas, velocidade, PiP.
+        try {
+            NativePlayerActivity.openOffline(this, id);
+            Diag.log("offline", "abrindo player nativo " + id);
+            return;
+        } catch (Throwable t) {
+            Diag.log("offline", "player nativo indisponível, usando o player da WebView: " + t);
+        }
+        // 2) Fallback: player HTML local na WebView (para aparelhos sem suporte ao player nativo).
+        if (streamServer == null) {
             Toast.makeText(this, R.string.offline_player_unavailable, Toast.LENGTH_LONG).show();
             return;
         }
@@ -437,7 +532,7 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/1.4.0");
+        s.setUserAgentString(s.getUserAgentString() + " EmmanFlixAndroid/" + UpdateManager.VERSION_NAME);
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -487,24 +582,48 @@ public class MainActivity extends Activity {
      * sem o motor nativo (os vídeos já baixados podem ser assistidos offline).
      */
     private void setupNative(boolean compatibleMode) {
+        engineReused = false;
         try {
-            if (!compatibleMode) {
-                torrentEngine = new TorrentEngine(this);
-                torrentEngine.setForeground(true);
-            } else {
+            if (compatibleMode) {
+                // Encerra um motor que esteja rodando em segundo plano para os downloads.
+                TorrentEngine oldEngine = EngineHolder.engine;
+                LocalStreamServer oldServer = EngineHolder.server;
+                if (oldEngine != null || oldServer != null) {
+                    EngineHolder.engine = null;
+                    EngineHolder.offline = null;
+                    EngineHolder.server = null;
+                    EngineHolder.bridge = null;
+                    try { if (oldServer != null) oldServer.stop(); } catch (Throwable ignore) { }
+                    try { if (oldEngine != null) oldEngine.shutdown(); } catch (Throwable ignore) { }
+                }
                 torrentEngine = null;
                 Diag.log("app", "motor nativo desativado nesta execução (modo compatível)");
+            } else if (EngineHolder.engine != null && EngineHolder.offline != null && EngineHolder.server != null) {
+                // A MainActivity anterior foi fechada com downloads em segundo plano: reaproveita
+                // o mesmo motor/servidor para a fila não ser interrompida nem duplicada.
+                torrentEngine = EngineHolder.engine;
+                offlineManager = EngineHolder.offline;
+                streamServer = EngineHolder.server;
+                engineReused = true;
+                Diag.log("engine", "reutilizando motor em segundo plano");
+            } else {
+                torrentEngine = new TorrentEngine(this);
+                torrentEngine.setForeground(true);
+                offlineManager = new OfflineManager(this, torrentEngine);
+                streamServer = new LocalStreamServer(this, torrentEngine, offlineManager);
+                streamServer.start();
+                EngineHolder.engine = torrentEngine;
+                EngineHolder.offline = offlineManager;
+                EngineHolder.server = streamServer;
             }
-            offlineManager = new OfflineManager(this, torrentEngine);
-            streamServer = new LocalStreamServer(this, torrentEngine, offlineManager);
-            streamServer.start();
-            nativeBridge = new NativeBridge(torrentEngine, offlineManager, streamServer);
+            nativeBridge = new NativeBridge(this, torrentEngine, offlineManager, streamServer);
+            EngineHolder.bridge = nativeBridge;
             if (webView != null) {
                 webView.addJavascriptInterface(nativeBridge, "EmmanNative");
             }
             if (offlinePanel != null) offlinePanel.bindOffline(offlineManager);
             if (torrentEngine != null) {
-                torrentEngine.startAsync();
+                if (!engineReused) torrentEngine.startAsync();
                 offlineManager.loadAndResume();
             }
             Diag.log("engine", "servidor local na porta " + streamServer.port()
@@ -520,6 +639,10 @@ public class MainActivity extends Activity {
             torrentEngine = null;
             streamServer = null;
             nativeBridge = null;
+            EngineHolder.engine = null;
+            EngineHolder.offline = null;
+            EngineHolder.server = null;
+            EngineHolder.bridge = null;
             if (offlineManager != null) {
                 offlineManager = null;
                 if (offlinePanel != null) offlinePanel.bindOffline(null);
@@ -863,24 +986,44 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleLaunchIntent(intent);
+    }
+
+    @Override
     protected void onStart() {
         super.onStart();
+        EngineHolder.appVisible = true;
         // Em primeiro plano de novo (voltou do segundo plano): volta a marcar a sessão
         // como em andamento para detectar um fechamento sem aviso.
         Diag.markRunning();
         if (torrentEngine != null) {
             try { torrentEngine.setForeground(true); } catch (Throwable ignore) { }
         }
+        if (offlineManager != null) {
+            try { offlineManager.reconcile(); } catch (Throwable ignore) { }
+        }
     }
 
     @Override
     protected void onStop() {
-        // App foi para segundo plano: pausa o torrent para não gastar dados/bateria.
+        // App foi para segundo plano: pausa o torrent para não gastar dados/bateria,
+        // exceto quando há downloads offline ativos — aí o serviço em primeiro plano
+        // (OfflineDownloadService) mantém o motor trabalhando até a fila terminar.
         // Também conta como saída limpa (se o sistema matar o processo depois, não é falha).
         Diag.log("app", "onStop");
+        EngineHolder.appVisible = false;
         Diag.markCleanExit();
-        if (torrentEngine != null) {
+        boolean offlineWork = offlineManager != null && offlineManager.hasActiveWork();
+        boolean playerOnTop = EngineHolder.playerActive;
+        boolean keep = offlineWork || playerOnTop;
+        if (torrentEngine != null && !keep) {
             try { torrentEngine.setForeground(false); } catch (Throwable ignore) { }
+        }
+        if (offlineWork) {
+            try { OfflineDownloadService.sync(this); } catch (Throwable ignore) { }
         }
         super.onStop();
     }
@@ -895,6 +1038,9 @@ public class MainActivity extends Activity {
         if (offlinePlayerView != null) {
             offlinePlayerView.onResume();
             offlinePlayerView.resumeTimers();
+        }
+        if (activeTab == 1 && offlinePanel != null) {
+            try { offlinePanel.refresh(true); } catch (Throwable ignore) { }
         }
     }
 
@@ -918,13 +1064,24 @@ public class MainActivity extends Activity {
         if (offlinePanel != null) {
             try { offlinePanel.detach(); } catch (Throwable ignore) { }
         }
-        if (streamServer != null) {
-            try { streamServer.stop(); } catch (Throwable ignore) { }
-            streamServer = null;
-        }
-        if (torrentEngine != null) {
-            try { torrentEngine.shutdown(); } catch (Throwable ignore) { }
-            torrentEngine = null;
+        boolean keepForDownloads = torrentEngine != null && offlineManager != null
+                && (offlineManager.hasActiveWork() || EngineHolder.playerActive);
+        if (keepForDownloads) {
+            // A fila de downloads continua no serviço em primeiro plano; o motor e o
+            // servidor local seguem vivos e serão reaproveitados se o app reabrir.
+            try { OfflineDownloadService.sync(this); } catch (Throwable ignore) { }
+            EngineHolder.detachActivity(this);
+            Diag.log("app", "MainActivity encerrada; downloads seguem em segundo plano");
+        } else {
+            if (streamServer != null) {
+                try { streamServer.stop(); } catch (Throwable ignore) { }
+                streamServer = null;
+            }
+            if (torrentEngine != null) {
+                try { torrentEngine.shutdown(); } catch (Throwable ignore) { }
+                torrentEngine = null;
+            }
+            EngineHolder.clearAll();
         }
         if (webView != null) {
             try {

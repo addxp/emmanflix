@@ -1,9 +1,10 @@
 // EmmanFlix — página de detalhes (filme ou série, com temporadas, episódios e semelhantes).
 
 import {
-  $, api, backdropUrl, certLabel, esc, fmtTime, icons, posterUrl, progressKey, store, toast, translateTexts, yearOf
-} from './api.js?v=131'
-import { openStreamPicker } from './picker.js?v=131'
+  $, api, backdropUrl, certLabel, esc, fmtTime, icons, isNativeOffline, posterUrl, progressKey, store, toast, translateTexts, yearOf
+} from './api.js?v=132'
+import { openStreamPicker } from './picker.js?v=132'
+import { openTravelPlanner } from './travel.js?v=132'
 
 const STATUS_PT = {
   'returning series': 'Em andamento',
@@ -189,6 +190,7 @@ export async function renderDetail (viewEl, route, ctx) {
       : `Assistir ${epLabel(targetEp)}`
   }
 
+  const canDownloadSeason = isSeries && isNativeOffline() && episodes.length > 0
   const trailerId = meta.trailerStreams?.[0]?.ytId || meta.trailers?.[0]?.ytId || meta.trailers?.[0]?.source || ''
   const joinList = (v) => (Array.isArray(v) ? v.filter(Boolean).join(', ') : (v || ''))
   const credits = []
@@ -220,6 +222,7 @@ export async function renderDetail (viewEl, route, ctx) {
             <button class="btn btn-glass btn-lg ${inList ? 'on' : ''}" data-fav="1" data-fav-label="Minha lista" data-fav-on="Na lista" aria-pressed="${inList}"
               data-type="${esc(realType)}" data-id="${esc(id)}" data-name="${esc(name)}"
               data-poster="${esc(meta.poster || '')}" data-background="${esc(meta.background || '')}">${inList ? icons.check : icons.plus}<span>${inList ? 'Na lista' : 'Minha lista'}</span></button>
+            ${canDownloadSeason ? `<button class="btn btn-glass btn-lg" id="detailDownloadSeason" title="Escolher os episódios e baixar a temporada para assistir sem internet">${icons.download}<span>Baixar temporada</span></button>` : ''}
             ${trailerId ? `<a class="btn btn-glass btn-lg" href="https://www.youtube.com/watch?v=${encodeURIComponent(trailerId)}" target="_blank" rel="noopener noreferrer">${icons.link} Trailer</a>` : ''}
           </div>
           ${credits.length ? `<dl class="detail-credits">${credits.map((c) => `<div class="credit-item"><dt>${esc(c.label)}</dt><dd>${esc(c.value)}</dd></div>`).join('')}</dl>` : ''}
@@ -287,6 +290,18 @@ export async function renderDetail (viewEl, route, ctx) {
     } else {
       openStreamPicker({ media, episode: null, season: null })
     }
+  })
+
+  // "Baixar temporada" (somente no app Android com downloads offline): abre o
+  // planejador "Preparar viagem" com os episódios da temporada selecionada.
+  $('#detailDownloadSeason', viewEl)?.addEventListener('click', () => {
+    const seasonEps = (seasonsMap.get(selectedSeason) || []).filter((ep) => ep && ep.id)
+    if (!seasonEps.length) { toast('Não há episódios para baixar nesta temporada.', 'err'); return }
+    openTravelPlanner({
+      media,
+      episodes: seasonEps,
+      season: selectedSeason > 0 ? selectedSeason : null
+    })
   })
 
   // ---- Conteúdos semelhantes (mesmo gênero, catálogo real) ----

@@ -109,6 +109,23 @@ function nativeOfflineBridge () {
 
 export function isNativeOffline () { return Boolean(nativeOfflineBridge()) }
 
+// Player nativo (ExoPlayer) e atualização dentro do app: ficam disponíveis no
+// app Android a partir da 1.5.0, mesmo quando o motor torrent está desativado.
+export function isNativePlayer () {
+  try {
+    const nb = typeof window !== 'undefined' ? window.EmmanNative : null
+    return Boolean(nb && typeof nb.nativePlayerVersion === 'function' && nb.nativePlayerVersion() === 'native-player-1')
+  } catch { return false }
+}
+
+function appBridge () {
+  try {
+    const nb = typeof window !== 'undefined' ? window.EmmanNative : null
+    if (nb && typeof nb.appVersion === 'function') return nb
+  } catch { /* ignora */ }
+  return null
+}
+
 export function offlineKey (infoHash, fileIdx) {
   const idx = Number.isInteger(fileIdx) ? fileIdx : -1
   return `${String(infoHash || '').toLowerCase()}:${idx}`
@@ -146,6 +163,73 @@ export const api = {
   offlinePause: (id) => offlineCall('offlinePause', String(id)),
   offlineResume: (id) => offlineCall('offlineResume', String(id)),
   offlineRemove: (id) => offlineCall('offlineRemove', String(id)),
+  // Fila "Preparar viagem": adiciona vários episódios, lê e altera as opções
+  // (limite de downloads simultâneos, "só no Wi-Fi", "só carregando").
+  offlineAddBatch (items) {
+    const nb = nativeOfflineBridge()
+    if (!nb) return Promise.reject(new Error('Downloads offline disponíveis apenas no app Android do EmmanFlix.'))
+    try {
+      return Promise.resolve(JSON.parse(nb.offlineAddBatch(JSON.stringify(items || []))))
+    } catch (err) {
+      return Promise.reject(new Error(err?.message || 'Não foi possível adicionar os downloads.'))
+    }
+  },
+  offlineSettings () {
+    const nb = nativeOfflineBridge()
+    if (!nb) return Promise.resolve({ ok: false, error: 'Downloads offline disponíveis apenas no app Android do EmmanFlix.' })
+    try { return Promise.resolve(JSON.parse(nb.offlineSettings() || '{}')) } catch { return Promise.resolve({ ok: false }) }
+  },
+  offlineConfigure (patch) {
+    const nb = nativeOfflineBridge()
+    if (!nb) return Promise.reject(new Error('Downloads offline disponíveis apenas no app Android do EmmanFlix.'))
+    try {
+      return Promise.resolve(JSON.parse(nb.offlineConfigure(JSON.stringify(patch || {}))))
+    } catch (err) {
+      return Promise.reject(new Error(err?.message || 'Não foi possível salvar as configurações.'))
+    }
+  },
+  offlinePauseAll: () => offlineCall('offlinePauseAll'),
+  // Player nativo (ExoPlayer): abre um stream (URL local do torrent ou URL direta).
+  nativePlayerAvailable: isNativePlayer,
+  openNativeStream (payload) {
+    const nb = appBridge()
+    if (!nb || typeof nb.openNativeStream !== 'function') {
+      return Promise.reject(new Error('Player nativo disponível apenas no app Android do EmmanFlix.'))
+    }
+    try {
+      return Promise.resolve(JSON.parse(nb.openNativeStream(JSON.stringify(payload || {}))))
+    } catch (err) {
+      return Promise.reject(new Error(err?.message || 'Não foi possível abrir o player nativo.'))
+    }
+  },
+  // Atualização dentro do app (consulta /api/app/version e baixa o APK).
+  appVersion () {
+    const nb = appBridge()
+    try { return nb ? String(nb.appVersion() || '') : '' } catch { return '' }
+  },
+  updateStatus () {
+    const nb = appBridge()
+    if (!nb || typeof nb.updateStatus !== 'function') return null
+    try { return JSON.parse(nb.updateStatus() || '{}') } catch { return null }
+  },
+  checkUpdate () {
+    const nb = appBridge()
+    if (!nb || typeof nb.checkUpdate !== 'function') {
+      return Promise.reject(new Error('Atualização dentro do app disponível apenas no app Android do EmmanFlix.'))
+    }
+    try { return Promise.resolve(JSON.parse(nb.checkUpdate() || '{}')) } catch (err) {
+      return Promise.reject(new Error(err?.message || 'Não foi possível verificar atualizações.'))
+    }
+  },
+  startUpdate () {
+    const nb = appBridge()
+    if (!nb || typeof nb.startUpdate !== 'function') {
+      return Promise.reject(new Error('Atualização dentro do app disponível apenas no app Android do EmmanFlix.'))
+    }
+    try { return Promise.resolve(JSON.parse(nb.startUpdate() || '{}')) } catch (err) {
+      return Promise.reject(new Error(err?.message || 'Não foi possível iniciar a atualização.'))
+    }
+  },
   nativeConfig: nativeTorrentConfig,
   torrentStreamUrl (infoHash, fileIdx, query = '', forceServer = false) {
     const base = nativeStreamBase(infoHash, forceServer)

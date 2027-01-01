@@ -27,11 +27,15 @@ import java.util.Map;
 /**
  * Tela nativa da aba "Baixados": lista os vídeos baixados para assistir offline
  * (e os downloads em andamento), com progresso, pausar/retomar, excluir e assistir.
+ * Também controla a fila "Preparar viagem": limite de downloads simultâneos,
+ * "Só no Wi-Fi", "Só carregando" e o botão "Atualizar app".
  * Funciona sem internet, sem depender da página do EmmanFlix carregada na WebView.
  */
 final class DownloadsPanel {
     interface Host {
         void onPlayOffline(String id);
+
+        void onCheckUpdate();
     }
 
     private static final class Row {
@@ -49,9 +53,14 @@ final class DownloadsPanel {
     private final Activity activity;
     private OfflineManager offline;
     private final Host host;
+    private final View root;
     private final LinearLayout list;
     private final TextView emptyView;
     private final TextView summaryView;
+    private final TextView chipWifi;
+    private final TextView chipCharging;
+    private final TextView chipQueue;
+    private final TextView btnUpdate;
     private final LayoutInflater inflater;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Map<String, Row> rows = new LinkedHashMap<>();
@@ -60,6 +69,9 @@ final class DownloadsPanel {
     private String signature = "";
     private boolean active = false;
     private boolean tickerScheduled = false;
+    private boolean wifiOnly = false;
+    private boolean chargingOnly = false;
+    private int maxActive = 2;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -70,14 +82,26 @@ final class DownloadsPanel {
         }
     };
 
-    DownloadsPanel(Activity activity, OfflineManager offline, Host host, LinearLayout list, TextView emptyView, TextView summaryView) {
+    DownloadsPanel(Activity activity, OfflineManager offline, Host host, View root) {
         this.activity = activity;
         this.offline = offline;
         this.host = host;
-        this.list = list;
-        this.emptyView = emptyView;
-        this.summaryView = summaryView;
+        this.root = root;
+        this.list = root.findViewById(R.id.downloadsList);
+        this.emptyView = root.findViewById(R.id.downloadsEmpty);
+        this.summaryView = root.findViewById(R.id.downloadsSummary);
+        this.chipWifi = root.findViewById(R.id.chipWifi);
+        this.chipCharging = root.findViewById(R.id.chipCharging);
+        this.chipQueue = root.findViewById(R.id.chipQueue);
+        this.btnUpdate = root.findViewById(R.id.btnUpdateApp);
         this.inflater = LayoutInflater.from(activity);
+        this.chipWifi.setOnClickListener(v -> toggleSetting("wifiOnly", !wifiOnly));
+        this.chipCharging.setOnClickListener(v -> toggleSetting("chargingOnly", !chargingOnly));
+        this.chipQueue.setOnClickListener(v -> cycleQueue());
+        this.btnUpdate.setOnClickListener(v -> {
+            if (host != null) host.onCheckUpdate();
+        });
+        bindChips();
     }
 
     void bindOffline(OfflineManager manager) {
@@ -107,17 +131,70 @@ final class DownloadsPanel {
         handler.postDelayed(ticker, 800);
     }
 
+    private void toggleSetting(String key, boolean value) {
+        if (offline == null) {
+            Toast.makeText(activity, "Downloads indisponíveis neste aparelho.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            JSONObject patch = new JSONObject();
+            patch.put(key, value);
+            JSONObject res = offline.updateSettings(patch);
+            if (!res.optBoolean("ok", false)) toastError(res);
+        } catch (Throwable ignore) { }
+        refresh(true);
+    }
+
+    private void cycleQueue() {
+        if (offline == null) return;
+        int next = maxActive >= 4 ? 1 : maxActive + 1;
+        try {
+            JSONObject patch = new JSONObject();
+            patch.put("maxActive", next);
+            JSONObject res = offline.updateSettings(patch);
+            if (!res.optBoolean("ok", false)) toastError(res);
+            else Toast.makeText(activity, next + (next == 1 ? " download por vez" : " downloads simultâneos"), Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignore) { }
+        refresh(true);
+    }
+
+    private void bindChips() {
+        if (chipWifi != null) {
+            chipWifi.setSelected(wifiOnly);
+            chipWifi.setText(activity.getString(wifiOnly ? R.string.chip_wifi_on : R.string.chip_wifi_off));
+            chipWifi.setContentDescription(activity.getString(wifiOnly ? R.string.chip_wifi_on : R.string.chip_wifi_off));
+        }
+        if (chipCharging != null) {
+            chipCharging.setSelected(chargingOnly);
+            chipCharging.setText(activity.getString(chargingOnly ? R.string.chip_charging_on : R.string.chip_charging_off));
+            chipCharging.setContentDescription(activity.getString(chargingOnly ? R.string.chip_charging_on : R.string.chip_charging_off));
+        }
+        if (chipQueue != null) {
+            chipQueue.setText(activity.getString(R.string.chip_queue, maxActive));
+            chipQueue.setContentDescription(activity.getString(R.string.chip_queue, maxActive));
+        }
+    }
+
     void refresh(boolean force) {
         if (offline == null) return;
-        JSONObject data; // listJson já mescla o progresso do motor com o que está salvo no índice
-        data = offline.listJson();
+        JSONObject data = offline.listJson();
+        JSONObject settings = data.optJSONObject("settings");
+        if (settings != null) {
+            wifiOnly = settings.optBoolean("wifiOnly", false);
+            chargingOnly = settings.optBoolean("chargingOnly", false);
+            maxActive = settings.optInt("maxActive", 2);
+        }
+        bindChips();
+        JSONObject constraints = data.optJSONObject("constraints");
+        String blocked = constraints != null ? constraints.optString("blocked", "") : "";
         JSONArray items = data.optJSONArray("items");
         int count = items != null ? items.length() : 0;
         List<JSONObject> listItems = new ArrayList<>();
         latest.clear();
         int done = 0;
         int running = 0;
-        StringBuilder sig = new StringBuilder("v2|");
+        int waiting = 0;
+        StringBuilder sig = new StringBuilder("v3|");
         for (int i = 0; i < count; i++) {
             JSONObject it = items.optJSONObject(i);
             if (it == null) continue;
@@ -127,18 +204,28 @@ final class DownloadsPanel {
             String status = it.optString("status", "");
             if ("completed".equals(status)) done++;
             else if ("downloading".equals(status) || "queued".equals(status) || "finishing".equals(status)) running++;
+            else if ("waiting".equals(status) || "waiting_wifi".equals(status) || "waiting_charging".equals(status)) waiting++;
             sig.append(id).append(':').append(status).append(':')
                     .append(it.optLong("completedAt", 0)).append(':')
                     .append(it.optString("posterFile", "")).append(':')
                     .append(it.optBoolean("finished", false)).append(':')
                     .append(it.optDouble("posSec", 0) > 15 && !it.optBoolean("finished", false) ? 'c' : 'a').append('|');
         }
+        sig.append("s:").append(wifiOnly).append(chargingOnly).append(maxActive).append(blocked);
         String free = TorrentEngine.fmtBytes(data.optLong("freeBytes", 0));
+        String summary;
         if (count == 0) {
-            summaryView.setText(activity.getString(R.string.downloads_summary_empty, free));
+            summary = activity.getString(R.string.downloads_summary_empty, free);
         } else {
-            summaryView.setText(activity.getString(R.string.downloads_summary, done, running, free));
+            int activeOrQueued = running + waiting;
+            summary = activity.getString(R.string.downloads_summary, done, activeOrQueued, free);
         }
+        if ("wifi".equals(blocked)) {
+            summary = summary + activity.getString(R.string.summary_blocked_wifi);
+        } else if ("charging".equals(blocked)) {
+            summary = summary + activity.getString(R.string.summary_blocked_charging);
+        }
+        summaryView.setText(summary);
         emptyView.setVisibility(count == 0 ? View.VISIBLE : View.GONE);
         String newSig = sig.toString();
         if (force || !newSig.equals(signature)) {
@@ -254,6 +341,27 @@ final class DownloadsPanel {
             r.primary.setVisibility(View.VISIBLE);
             r.primary.setText(R.string.dl_resume);
             r.pause.setVisibility(View.GONE);
+        } else if ("waiting".equals(status)) {
+            r.status.setText(R.string.dl_status_waiting);
+            r.progress.setVisibility(selected ? View.VISIBLE : View.GONE);
+            r.progress.setProgress((int) Math.round(progress * 1000));
+            r.primary.setVisibility(View.GONE);
+            r.pause.setVisibility(View.VISIBLE);
+            r.pause.setText(R.string.dl_pause);
+        } else if ("waiting_wifi".equals(status)) {
+            r.status.setText(activity.getString(R.string.dl_status_waiting_wifi, selected ? pct + "%" : "aguardando metadados"));
+            r.progress.setVisibility(selected ? View.VISIBLE : View.GONE);
+            r.progress.setProgress((int) Math.round(progress * 1000));
+            r.primary.setVisibility(View.GONE);
+            r.pause.setVisibility(View.VISIBLE);
+            r.pause.setText(R.string.dl_pause);
+        } else if ("waiting_charging".equals(status)) {
+            r.status.setText(activity.getString(R.string.dl_status_waiting_charging, selected ? pct + "%" : "aguardando metadados"));
+            r.progress.setVisibility(selected ? View.VISIBLE : View.GONE);
+            r.progress.setProgress((int) Math.round(progress * 1000));
+            r.primary.setVisibility(View.GONE);
+            r.pause.setVisibility(View.VISIBLE);
+            r.pause.setText(R.string.dl_pause);
         } else if ("finishing".equals(status)) {
             r.status.setText(activity.getString(R.string.dl_status_finishing, "100%"));
             r.progress.setVisibility(View.VISIBLE);

@@ -6,6 +6,7 @@ android/keystore/
 android/EmmanFlix.apk.idsig
 tools/cloudflared.exe
 *.apk
+!public/app/EmmanFlix.apk
 *.idsig
 *.ipk
 *.exe

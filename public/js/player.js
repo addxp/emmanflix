@@ -2,8 +2,8 @@
 // A interface de controles é própria (play/pause, progresso, volume, tela cheia e
 // navegação entre episódios), mas todo o motor de reprodução é o mesmo.
 
-import { $, api, esc, fmtBytes, fmtTime, icons, isNativeTorrent, metaKey, nativeTorrentConfig, progressKey, store, toast } from './api.js?v=131'
-import { openStreamPicker } from './picker.js?v=131'
+import { $, api, esc, fmtBytes, fmtTime, icons, isNativeTorrent, metaKey, nativeTorrentConfig, progressKey, store, toast } from './api.js?v=132'
+import { openStreamPicker } from './picker.js?v=132'
 
 const DIRECT_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv'])
 const SUB_EXTS = new Set(['srt', 'vtt'])
@@ -426,6 +426,7 @@ export function openPlayer ({ media, episode = null, season = null, stream }) {
         <p>${esc(stream.addonName || 'Fonte')}${stream.label ? ' · ' + esc(stream.label) : ''}</p>
       </div>
       <div class="player-actions">
+        <button class="pill-btn" data-player="native" hidden title="Abrir no player nativo (MKV/HEVC, faixas de áudio, legendas, velocidade e PiP)">${icons.play}<span class="label">Player nativo</span></button>
         <button class="pill-btn" data-player="transcode" hidden title="Transcodificar vídeo para H.264">${icons.refresh}<span class="label">Forçar transcodificação</span></button>
         <button class="pill-btn" data-player="sources" title="Trocar fonte">${icons.film}<span class="label">Trocar fonte</span></button>
       </div>
@@ -514,6 +515,15 @@ export function openPlayer ({ media, episode = null, season = null, stream }) {
     if (!s.infoHash || (!s.fileIdx && s.fileIdx !== 0)) return
     switchSourceMode('transcode')
   })
+  const nativeBtn = overlay.querySelector('[data-player="native"]')
+  if (nativeBtn) {
+    if (api.nativePlayerAvailable() && (stream.isDirectUrl || (stream.isTorrent && stream.infoHash))) {
+      nativeBtn.hidden = false
+    }
+    nativeBtn.addEventListener('click', () => {
+      if (state === s) openInNativePlayer(s)
+    })
+  }
 
   // ---- controles inferiores ----
   s.ui.toggle.addEventListener('click', () => { togglePlay(s); wakePlayer(s) })
@@ -709,6 +719,52 @@ export function openPlayer ({ media, episode = null, season = null, stream }) {
       spinner: false,
       actions: [{ label: 'Escolher outra fonte', kind: 'primary', onClick: switchSourceFromPlayer }]
     })
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Player nativo (ExoPlayer) do app Android: abre a mesma fonte (URL local do
+// torrent no celular ou URL direta) no player nativo, que toca MKV/HEVC, mostra
+// faixas de áudio/legendas, velocidade, PiP e áudio em segundo plano.
+// ---------------------------------------------------------------------------
+
+function nativeStreamPayload (s) {
+  if (!s || !api.nativePlayerAvailable()) return null
+  const title = s.media?.name || 'Vídeo'
+  const ep = s.episode
+  const subtitle = ep
+    ? `T${pad2(ep.season ?? s.season ?? 0)} E${pad2(ep.episode ?? 0)}${ep.title ? ' · ' + ep.title : ''}`
+    : ''
+  const pos = Number.isFinite(s.video?.currentTime) && s.video.currentTime > 0 ? Math.floor(s.video.currentTime) : 0
+  if (s.infoHash && isNativeTorrent() && !s.forceServer) {
+    const idx = (s.fileIdx === 0 || s.fileIdx) ? s.fileIdx : (Number.isInteger(s.stream?.fileIdx) ? s.stream.fileIdx : 0)
+    const subs = (s.subs || []).map((sub) => ({
+      label: sub.label || 'Legenda',
+      lang: sub.lang || 'und',
+      url: api.torrentSubsUrl(s.infoHash, sub.index, false),
+      mime: sub.ext === 'vtt' ? 'text/vtt' : 'application/x-subrip'
+    }))
+    return { url: api.torrentStreamUrl(s.infoHash, idx, '', false), title, subtitle, pos, subs }
+  }
+  if (!s.infoHash && s.stream?.isDirectUrl && /^https?:\/\//i.test(s.stream.url)) {
+    return { url: s.stream.url, title, subtitle, pos, subs: [] }
+  }
+  return null
+}
+
+async function openInNativePlayer (s) {
+  const payload = nativeStreamPayload(s)
+  if (!payload) {
+    toast('O player nativo ainda não está pronto para esta fonte. Aguarde o torrent preparar ou escolha outra fonte.', 'err')
+    return
+  }
+  try {
+    const res = await api.openNativeStream(payload)
+    if (!res || !res.ok) throw new Error(res?.error || 'Não foi possível abrir o player nativo.')
+    try { s.video.pause() } catch { /* ignora */ }
+    toast('Abrindo no player nativo…', 'ok')
+  } catch (err) {
+    toast(err?.message || 'Não foi possível abrir o player nativo.', 'err')
   }
 }
 
@@ -1103,7 +1159,8 @@ function onVideoError (s) {
       spinner: false,
       stats: torrentStats(s.status),
       actions: [
-        { label: 'Tentar pelo servidor', kind: 'primary', onClick: switchToServerStream },
+        ...(api.nativePlayerAvailable() ? [{ label: 'Abrir no player nativo', kind: 'primary', onClick: () => openInNativePlayer(s) }] : []),
+        { label: 'Tentar pelo servidor', kind: api.nativePlayerAvailable() ? 'ghost' : 'primary', onClick: switchToServerStream },
         { label: 'Escolher outra fonte', onClick: switchSourceFromPlayer }
       ]
     })
@@ -1114,6 +1171,7 @@ function onVideoError (s) {
     return
   }
   s.failed = true
+  const canNativeDirect = !s.infoHash && s.stream.isDirectUrl && api.nativePlayerAvailable()
   setStatus({
     title: 'Erro ao reproduzir',
     text: s.mode === 'direct'
@@ -1122,8 +1180,9 @@ function onVideoError (s) {
     spinner: false,
     stats: torrentStats(s.status),
     actions: [
-      ...(s.infoHash && s.mode === 'direct' && s.files && s.files[s.fileIdx]?.ext !== 'webm' ? [{ label: 'Tentar transcodificar', kind: 'primary', onClick: () => switchSourceMode('transcode') }] : []),
-      { label: 'Escolher outra fonte', kind: s.infoHash ? 'ghost' : 'primary', onClick: switchSourceFromPlayer },
+      ...(canNativeDirect ? [{ label: 'Abrir no player nativo', kind: 'primary', onClick: () => openInNativePlayer(s) }] : []),
+      ...(s.infoHash && s.mode === 'direct' && s.files && s.files[s.fileIdx]?.ext !== 'webm' ? [{ label: 'Tentar transcodificar', kind: canNativeDirect ? 'ghost' : 'primary', onClick: () => switchSourceMode('transcode') }] : []),
+      { label: 'Escolher outra fonte', kind: s.infoHash ? 'ghost' : (canNativeDirect ? 'ghost' : 'primary'), onClick: switchSourceFromPlayer },
       ...(!s.infoHash && s.stream.isDirectUrl ? [{ label: 'Tentar novamente', onClick: () => playVideoUrl(s, s.stream.url, { direct: true }) }] : [])
     ]
   })

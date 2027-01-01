@@ -167,9 +167,11 @@ final class TorrentEngine {
         SettingsPack sp = new SettingsPack();
         sp.uploadRateLimit(UPLOAD_LIMIT_BYTES_PER_SEC);
         sp.downloadRateLimit(0);
-        sp.activeDownloads(2);
+        // Até 4 downloads simultâneos (a fila do OfflineManager controla o limite real;
+        // o padrão é 2, configurável na aba Baixados). Em aparelhos com pouca RAM, 2.
+        sp.activeDownloads(low ? 2 : 4);
         sp.activeSeeds(1);
-        sp.activeLimit(low ? 2 : 3);
+        sp.activeLimit(low ? 3 : 5);
         sp.connectionsLimit(low ? 50 : 80);
         sp.maxPeerlistSize(low ? 150 : 250);
         sp.setMaxMetadataSize(8 * 1024 * 1024);

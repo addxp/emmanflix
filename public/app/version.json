@@ -1,0 +1,9 @@
+{
+    "version":  "1.5.0",
+    "versionCode":  9,
+    "path":  "/app/EmmanFlix.apk",
+    "sha256":  "ebef377d6677d9a7fc15492d6e2c3eeddce7f4f2267fadf9212581e84af2077b",
+    "size":  13895976,
+    "publishedAt":  "2027-01-01T05:19:35Z",
+    "notes":  "Player nativo (MKV/HEVC/legendas embutidas), downloads em segundo plano com notificação, PiP e áudio em segundo plano, fila \"Preparar viagem\" e atualização dentro do app."
+}

@@ -796,6 +796,22 @@ async function handleApi (req, res, url) {
     return
   }
 
+  // GET /api/app/version -> manifesto de atualização do app Android.
+  // O APK e o version.json são gerados por android/build-apk.ps1 em public/app/.
+  if (pathname === '/api/app/version') {
+    if (method !== 'GET' && method !== 'HEAD') { fail(res, 405, 'metodo_nao_permitido'); return }
+    try {
+      const raw = await fsp.readFile(path.join(PUBLIC_DIR, 'app', 'version.json'), 'utf8')
+      const info = JSON.parse(raw)
+      if (!info || typeof info !== 'object' || Array.isArray(info)) throw new Error('manifesto inválido')
+      json(res, 200, info)
+    } catch (err) {
+      if (err && err.code === 'ENOENT') fail(res, 404, 'versao_indisponivel', 'Nenhuma versão publicada do app.')
+      else fail(res, 500, 'versao_invalida', 'O manifesto de versão do app está inválido.')
+    }
+    return
+  }
+
   if (pathname === '/api/manifests' && method === 'GET') {
     json(res, 200, {
       version: VERSION,
@@ -1000,7 +1016,8 @@ const STATIC_MIME = {
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
-  '.txt': 'text/plain; charset=utf-8'
+  '.txt': 'text/plain; charset=utf-8',
+  '.apk': 'application/vnd.android.package-archive'
 }
 
 function serveStatic (req, res, pathname) {
@@ -1017,7 +1034,9 @@ function serveStatic (req, res, pathname) {
     }
     const ext = path.extname(filePath).toLowerCase()
     const type = STATIC_MIME[ext] || 'application/octet-stream'
-    const noCache = ext === '.html' || ext === '.js' || ext === '.css'
+    // O APK e o manifesto de versão precisam ser sempre revalidados: um APK
+    // antigo em cache faria o atualizador baixar a versão errada.
+    const noCache = ext === '.html' || ext === '.js' || ext === '.css' || ext === '.apk' || rel === '/app/version.json'
     res.writeHead(200, {
       'Content-Type': type,
       'Content-Length': stat.size,

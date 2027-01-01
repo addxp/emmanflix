@@ -3,8 +3,8 @@
 // pontuação de "recomendada": áudio em português, reprodução direta (MP4),
 // codec H.264, 1080p/720p, mais seeds e tamanho razoável.
 
-import { api, esc, fmtBytes, icons, isNativeOffline, offlineKey, parseStream, posterUrl, toast } from './api.js?v=131'
-import { openPlayer } from './player.js?v=131'
+import { api, esc, fmtBytes, icons, isNativeOffline, offlineKey, parseStream, posterUrl, toast } from './api.js?v=132'
+import { openPlayer } from './player.js?v=132'
 
 const DIRECT_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv'])
 const PT_AUDIO_RE = /dublado|dublada|portugu[eê]s|\bpt[-_ ]?br\b|\bptbr\b|\bnacional\b|bludv|dual[.\s_-]?áudio/i
@@ -102,6 +102,48 @@ function enrichStream (p) {
     _direct: direct,
     _is1080: is1080,
     _score: score
+  }
+}
+
+// Ranqueia as fontes de um episódio com a mesma pontuação do seletor. Usado
+// pelo planejador "Preparar viagem" (travel.js) para escolher a melhor fonte.
+export function rankStreams (streams) {
+  const list = Array.isArray(streams) ? streams : []
+  const parsed = list.map(parseStream).map(enrichStream)
+  parsed.sort((a, b) => b._score - a._score)
+  return parsed
+}
+
+export function bestOfflineStream (streams) {
+  return rankStreams(streams).find((p) => p.isTorrent && p.infoHash) || null
+}
+
+// Corpo enviado ao app para baixar uma fonte (usado pelo seletor e pela fila).
+export function buildOfflineBody ({ media, episode = null, season = null, picked, batch = '' }) {
+  const raw = picked?.raw || {}
+  const trackers = Array.isArray(raw.sources)
+    ? raw.sources.filter((x) => typeof x === 'string' && x.startsWith('tracker:'))
+    : []
+  const epSeason = episode ? (episode.season ?? season ?? null) : null
+  const epText = episode
+    ? `T${String(epSeason ?? 0).padStart(2, '0')} E${String(episode.episode ?? 0).padStart(2, '0')}${episode.title ? ' · ' + episode.title : ''}`
+    : ''
+  return {
+    infoHash: picked.infoHash,
+    fileIdx: Number.isInteger(picked.fileIdx) ? picked.fileIdx : -1,
+    trackers,
+    name: picked.filename || picked.main || media?.name || '',
+    title: media?.name || picked.main || 'Vídeo',
+    subtitle: epText || (media?.type === 'series' ? 'Série' : 'Filme'),
+    type: media?.type || 'movie',
+    mediaId: media?.id || '',
+    season: epSeason,
+    episode: episode ? (episode.episode ?? null) : null,
+    posterUrl: posterUrl(media?.poster, 'medium') || '',
+    addonName: picked.addonName || '',
+    quality: picked.label || '',
+    ext: picked.ext || '',
+    ...(batch ? { batch } : {})
   }
 }
 
@@ -247,7 +289,19 @@ function offlineButtonHtml (s, p, i) {
   } else if (st === 'downloading' || st === 'queued' || st === 'finishing') {
     label = 'Baixando'
     cls = 'is-busy'
-    title = 'Download em andamento — acompanhe na aba “Baixados” do app'
+    title = 'Download em andamento em segundo plano — acompanhe na aba “Baixados” do app'
+  } else if (st === 'waiting') {
+    label = 'Na fila'
+    cls = 'is-busy'
+    title = 'Na fila de downloads — acompanhe na aba “Baixados” do app'
+  } else if (st === 'waiting_wifi') {
+    label = 'Wi-Fi'
+    cls = 'is-busy'
+    title = 'Aguardando Wi-Fi (opção “Só no Wi-Fi” ativa na aba “Baixados”)'
+  } else if (st === 'waiting_charging') {
+    label = 'Energia'
+    cls = 'is-busy'
+    title = 'Aguardando o carregador (opção “Só carregando” ativa na aba “Baixados”)'
   } else if (st === 'paused') {
     label = 'Pausado'
     cls = 'is-busy'
@@ -378,8 +432,8 @@ async function startOfflineDownload (s, p, btn) {
       toast('Este vídeo já está baixado — abra a aba “Baixados” do app.')
       return
     }
-    if (st === 'downloading' || st === 'queued' || st === 'finishing') {
-      toast('Download em andamento — acompanhe na aba “Baixados” do app.')
+    if (st === 'downloading' || st === 'queued' || st === 'finishing' || st === 'waiting' || st === 'waiting_wifi' || st === 'waiting_charging') {
+      toast('Download em andamento em segundo plano — acompanhe na aba “Baixados” do app.')
       return
     }
     if (st === 'paused') {
@@ -387,29 +441,7 @@ async function startOfflineDownload (s, p, btn) {
       return
     }
   }
-  const media = s.media
-  const ep = s.episode
-  const raw = p.raw || {}
-  const trackers = Array.isArray(raw.sources) ? raw.sources.filter((x) => typeof x === 'string' && x.startsWith('tracker:')) : []
-  const epText = ep
-    ? `T${String(ep.season ?? s.season ?? 0).padStart(2, '0')} E${String(ep.episode ?? 0).padStart(2, '0')}${ep.title ? ' · ' + ep.title : ''}`
-    : ''
-  const body = {
-    infoHash: p.infoHash,
-    fileIdx: Number.isInteger(p.fileIdx) ? p.fileIdx : -1,
-    trackers,
-    name: p.filename || p.main || media.name || '',
-    title: media.name || p.main || 'Vídeo',
-    subtitle: epText || (media.type === 'series' ? 'Série' : 'Filme'),
-    type: media.type || 'movie',
-    mediaId: media.id || '',
-    season: ep ? (ep.season ?? s.season ?? null) : null,
-    episode: ep ? (ep.episode ?? null) : null,
-    posterUrl: posterUrl(media.poster, 'medium') || '',
-    addonName: p.addonName || '',
-    quality: p.label || '',
-    ext: p.ext || ''
-  }
+  const body = buildOfflineBody({ media: s.media, episode: s.episode, season: s.season, picked: p })
   btn.dataset.busy = '1'
   btn.disabled = true
   btn.classList.add('is-busy')
@@ -425,7 +457,10 @@ async function startOfflineDownload (s, p, btn) {
     const st = item.status || 'queued'
     if (st === 'completed') toast('Este vídeo já está baixado — abra a aba “Baixados” do app.')
     else if (st === 'paused') toast('Download adicionado (pausado) — retome na aba “Baixados” do app.')
-    else toast('Download iniciado — acompanhe na aba “Baixados” do app.')
+    else if (st === 'waiting_wifi') toast('Adicionado à fila — aguardando Wi-Fi (opção “Só no Wi-Fi” na aba “Baixados”).')
+    else if (st === 'waiting_charging') toast('Adicionado à fila — aguardando o carregador (opção “Só carregando”).')
+    else if (st === 'waiting') toast('Adicionado à fila — o download segue em segundo plano; acompanhe na aba “Baixados”.')
+    else toast('Download iniciado em segundo plano — acompanhe na aba “Baixados” do app.')
     renderList(s)
   } catch (err) {
     if (state !== s) return
