@@ -28,6 +28,17 @@ O EmmanFlix também tem app nativo para Android (WebView em tela cheia com o pla
 - **Recompilar:** `cd android; powershell -NoProfile -ExecutionPolicy Bypass -File build-apk.ps1 -ServerUrl https://...` (usa o JDK 17 e o Android SDK portáteis em `android\.toolchain`, sem Gradle/Android Studio).
 - Detalhes, estrutura e solução de problemas: [`android/README.md`](android/README.md).
 
+## Aplicativo para TV LG webOS
+
+O EmmanFlix também tem app próprio para TVs LG (webOS 3.0 ou mais nova), feito para o controle remoto (D-pad + OK + Voltar, com suporte opcional ao ponteiro do Magic Remote):
+
+- **IPK pronto:** `Desktop\EmmanFlix-TV.ipk` (cópia em `EmmanFlix-TV.ipk` e `com.emmanflix.tv_1.0.0_all.ipk` na raiz do projeto) — pacote `com.emmanflix.tv` versão `1.0.0`, ~660 KB, arquitetura `all`. Já vem apontando para **https://emmanflix.squareweb.app**; o servidor pode ser trocado em **Ajustes → Trocar servidor** (ex.: `http://192.168.1.108:3000` na rede local ou um túnel próprio).
+- **Telas:** Início (hero + fileiras + Continuar assistindo), Filmes, Séries (Populares/Lançamentos/Melhores, filtro por gênero/ano, Carregar mais), Pesquisa com teclado virtual, Minha Lista, Detalhes com temporadas/episódios, Ajustes (testar conexão, limpar dados) e player em tela cheia.
+- **Player na TV:** toca links diretos e torrents pelo servidor (MP4 direto com Range; MKV/outros via remux do ffmpeg; botões Tentar transcodificar / Forçar transcodificação), legendas `.srt/.vtt` do torrent via WebVTT em Blob (pt-BR ligada sozinha), pausa/seek de 10 s, troca de legenda no ▲, próximo episódio no ▼, retomada de onde parou no modo direto, progresso salvo na TV, contagem regressiva de 6 s para o próximo episódio e remoção do torrent do servidor ao fechar.
+- **Instalação:** modo desenvolvedor da LG (app **Developer Mode** na TV + `npm.cmd install -g @webos-tools/cli` no PC) e depois `ares-install --device tv "C:\Users\emmanuel\Desktop\EmmanFlix-TV.ipk"` e `ares-launch --device tv com.emmanflix.tv`. Passo a passo, controles, limitações e solução de problemas em [`TV-WEBOS.md`](TV-WEBOS.md).
+- **Recompilar o IPK:** `cd C:\Users\emmanuel\cinelivre; node webos\package-tv.mjs` (Node puro, sem dependências; gera, verifica e copia o pacote). O app fica em `webos/app/` (HTML/CSS/JS ES5 + fontes locais, sem CDN), compatível com o Chromium 38 do webOS 3.x. O `server.js` responde CORS em `/api/*` para o app poder rodar na TV.
+- **Observação:** o app não foi testado em uma TV física (não havia aparelho webOS disponível); a validação foi feita no Edge headless em 1920×1080 e 1280×720 com servidor e torrent locais. Torrents e ffmpeg rodam no servidor, não na TV; a TV precisa de internet.
+
 ## Sempre ligado: Square Cloud (nuvem) + supervisor local
 
 - **Produção (amigos):** **https://emmanflix.squareweb.app** — servidor EmmanFlix rodando na Square Cloud (plano Hobby: 1 GB de RAM, 1 vCPU, 100 Mbps, tráfego e requisições ilimitados, pago com PIX), sem dormir e sem limite mensal de GB. O APK em `Desktop\EmmanFlix.apk` já aponta para lá. O deploy é automático a cada push em `main` (configuração em `squarecloud.app`); passo a passo, limites e renovação do PIX em [`DEPLOY-SQUARECLOUD.md`](DEPLOY-SQUARECLOUD.md).
@@ -102,6 +113,8 @@ Se o `config.json` tiver o Torrentio antigo (`https://torrentio.strem.fun/manife
 - `GET /api/certification?imdb=tt...` — classificação indicativa via Wikidata.
 - `GET /api/translate?text=...&to=pt-BR` — tradução com cache.
 - `GET /stream/:idx`, `GET /subs/:idx.vtt` — vídeo e legendas do torrent ativo.
+- `POST /api/torrent` — adiciona um torrent (`infoHash`, `fileIdx`, trackers); `GET /api/torrent/:hash` — estado (pronto, peers, velocidade, arquivos); `GET /api/torrent/:hash/stream/:idx` — vídeo com Range (aceita `?mode=remux` ou `?mode=transcode`); `GET /api/torrent/:hash/subs/:idx.vtt` — legenda convertida; `DELETE /api/torrent/:hash` — remove o torrent.
+- Todas as rotas `/api/*` respondem com cabeçalhos CORS (`Access-Control-Allow-Origin: *`) e `OPTIONS` → `204`, necessários para o app da TV webOS.
 
 ## Estrutura
 
@@ -117,6 +130,7 @@ Se o `config.json` tiver o Torrentio antigo (`https://torrentio.strem.fun/manife
 - `data/` — caches (`translations.json`, `certifications.json`) e logs (`server.out.log`/`server.err.log` quando iniciado em segundo plano).
 - `squarecloud.app` — configuração de deploy na Square Cloud (`MAIN=server.js`, `MEMORY=1024`, `SUBDOMAIN=emmanflix`, `AUTORESTART=true`).
 - `android/` — app Android: `MainActivity` (WebView), `TorrentEngine` (libtorrent4j), `LocalStreamServer` (HTTP em `127.0.0.1` com Range) e `NativeBridge` (`window.EmmanNative`); o player web (`public/js/api.js` e `player.js`) detecta a ponte e passa a usar o torrent do celular automaticamente.
+- `webos/` — app da TV LG: `app/` (app webOS autocontido, ES5, sem CDN), `package-tv.mjs` (empacotador `.ipk` em Node puro com verificação) e `tools/make-icons.ps1` (ícones e splash). Documentação em [`TV-WEBOS.md`](TV-WEBOS.md).
 
 ## Solução de problemas
 

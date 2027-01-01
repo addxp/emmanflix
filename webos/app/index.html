@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>EmmanFlix — TV</title>
+  <meta name="viewport" content="width=1920, initial-scale=1">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="css/tv.css">
+</head>
+<body>
+  <div id="app">
+    <header id="tvHeader" class="tv-header">
+      <div class="brand" aria-label="EmmanFlix">Emman<em>Flix</em></div>
+      <nav id="tvNav" class="tv-nav" aria-label="Navegação">
+        <button type="button" class="nav-item focusable" data-action="nav" data-nav="home" data-focus-key="nav:home">Início</button>
+        <button type="button" class="nav-item focusable" data-action="nav" data-nav="movies" data-focus-key="nav:movies">Filmes</button>
+        <button type="button" class="nav-item focusable" data-action="nav" data-nav="series" data-focus-key="nav:series">Séries</button>
+        <button type="button" class="nav-item focusable" data-action="nav" data-nav="library" data-focus-key="nav:library">Minha Lista</button>
+        <button type="button" class="nav-item focusable" data-action="nav" data-nav="search" data-focus-key="nav:search">Pesquisa</button>
+      </nav>
+      <div class="tv-header-right">
+        <button type="button" class="nav-item focusable" data-action="nav" data-nav="settings" data-focus-key="nav:settings">Ajustes</button>
+      </div>
+    </header>
+    <main id="tvView" class="tv-view"></main>
+  </div>
+  <div id="tvToastRoot" class="toast-root" aria-live="polite"></div>
+  <div id="tvOverlayRoot"></div>
+
+  <script src="js/util.js" charset="utf-8"></script>
+  <script src="js/api.js" charset="utf-8"></script>
+  <script src="js/nav.js" charset="utf-8"></script>
+  <script src="js/ui.js" charset="utf-8"></script>
+  <script src="js/player.js" charset="utf-8"></script>
+  <script src="js/picker.js" charset="utf-8"></script>
+  <script src="js/views-home.js" charset="utf-8"></script>
+  <script src="js/views-catalog.js" charset="utf-8"></script>
+  <script src="js/views-detail.js" charset="utf-8"></script>
+  <script src="js/views-search.js" charset="utf-8"></script>
+  <script src="js/views-library.js" charset="utf-8"></script>
+  <script src="js/views-settings.js" charset="utf-8"></script>
+  <script src="js/app.js" charset="utf-8"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "id": "com.emmanflix.tv",
+  "version": "1.0.0",
+  "vendor": "EmmanFlix",
+  "type": "web",
+  "main": "index.html",
+  "title": "EmmanFlix",
+  "appDescription": "Streaming pessoal: catalogo, torrent e player proprios",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "bgImage": "bgImage.png",
+  "splashBackground": "splash.png",
+  "splashColor": "#0a0a0d",
+  "bgColor": "#0a0a0d",
+  "iconColor": "#0a0a0d",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "handlesRelaunch": false
+}

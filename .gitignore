@@ -7,6 +7,8 @@ android/EmmanFlix.apk.idsig
 tools/cloudflared.exe
 *.apk
 *.idsig
+*.ipk
+webos/build/
 *.log
 *.tmp
 _*

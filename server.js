@@ -704,14 +704,18 @@ function handleTorrentStream (req, res, infoHash, fileIdx, url) {
   const file = torrent.files[fileIdx]
   if (!file) { fail(res, 404, 'arquivo_nao_encontrado'); return }
   const ext = extOf(file.name)
-  if (DIRECT_EXTS.has(ext)) {
+  // ?mode=transcode precisa valer também para MP4/WebM etc. (ex.: codec/áudio
+  // que o player não decodifica). Sem o parâmetro, arquivos diretos continuam
+  // sendo servidos como estão.
+  const forceTranscode = url.searchParams.get('mode') === 'transcode'
+  if (DIRECT_EXTS.has(ext) && !forceTranscode) {
     streamDirect(req, res, entry, file, ext).catch((err) => {
       if (!res.headersSent) fail(res, 500, 'erro_interno', err.message)
       else try { res.destroy() } catch {}
     })
     return
   }
-  const mode = url.searchParams.get('mode') === 'transcode' ? 'transcode' : 'remux'
+  const mode = forceTranscode ? 'transcode' : 'remux'
   streamWithFfmpeg(req, res, entry, file, mode).catch((err) => {
     if (!res.headersSent) fail(res, 500, 'erro_interno', err.message)
     else try { res.destroy() } catch {}
@@ -1025,6 +1029,17 @@ const server = http.createServer(async (req, res) => {
   try { url = new URL(req.url || '/', 'http://localhost') } catch { fail(res, 400, 'url_invalida'); return }
 
   if (url.pathname.startsWith('/api/')) {
+    // CORS para o app de TV (webOS) e outros clientes hospedados em outra origem.
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Range')
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type')
+    res.setHeader('Access-Control-Max-Age', '86400')
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
     try {
       await handleApi(req, res, url)
     } catch (err) {
