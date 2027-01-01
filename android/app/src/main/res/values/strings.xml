@@ -65,4 +65,5 @@
     <string name="offline_missing">O arquivo baixado não foi encontrado no celular. Exclua este item e baixe novamente.</string>
     <string name="offline_player_unavailable">Não foi possível abrir o player offline. Tente novamente.</string>
     <string name="offline_player_error">O player do aparelho não conseguiu reproduzir este arquivo (codec/contêiner incompatível). Baixe uma fonte em MP4 (H.264/AAC) para assistir offline.</string>
+    <string name="whats_new_ok">Continuar</string>
 </resources>

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- versionCode/versionName são definidos pelo build-apk.ps1 (parâmetros
+     -VersionCode/-VersionName) via aapt2 link; não fixe valores aqui. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.emmanflix.app"
-    android:versionCode="9"
-    android:versionName="1.5.0">
+    package="com.emmanflix.app">
 
     <uses-sdk
         android:minSdkVersion="24"

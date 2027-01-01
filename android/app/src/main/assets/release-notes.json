@@ -1,0 +1,18 @@
+{
+  "versions": [
+    {
+      "versionCode": 10,
+      "version": "1.5.1",
+      "title": "Novidades do EmmanFlix 1.5.1",
+      "intro": "O que chegou nesta atualização:",
+      "items": [
+        "Downloads em segundo plano: continuam com o app minimizado ou a tela bloqueada, com notificação de progresso e botão Pausar tudo.",
+        "Player nativo (ExoPlayer): abre MKV, HEVC, legendas embutidas e faixas de áudio, com velocidade de 0,5× a 2×.",
+        "PiP e áudio em segundo plano: vídeo em janela flutuante e áudio tocando com a tela apagada.",
+        "Atualização dentro do app: baixa o novo APK com progresso e confere o SHA-256 antes de instalar (botão Atualizar app na aba Baixados).",
+        "Preparar viagem: baixe uma temporada inteira com estimativa de espaço, fila de 1 a 4 downloads, só no Wi-Fi e só carregando.",
+        "Novidades ao abrir: estas notas aparecem uma vez depois de instalar ou atualizar o app."
+      ]
+    }
+  ]
+}

@@ -28,8 +28,8 @@ import java.util.Locale;
  * Também respeita "Ignorar esta versão" nas verificações automáticas.
  */
 final class UpdateManager {
-    static final String VERSION_NAME = "1.5.0";
-    static final int VERSION_CODE = 9;
+    static final String VERSION_NAME = "1.5.1";
+    static final int VERSION_CODE = 10;
 
     private static final String PREFS = "emman_updates";
     private static final String KEY_PENDING = "pending_update";

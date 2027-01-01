@@ -165,7 +165,9 @@ public class MainActivity extends Activity {
         selectTab(0);
         loadHome();
         handleLaunchIntent(getIntent());
-        maybeAutoCheckUpdate();
+        // Na primeira abertura após instalar/atualizar, mostra as novidades da
+        // versão; a verificação automática de atualização roda ao fechar o aviso.
+        if (!WhatsNew.maybeShow(this, this::maybeAutoCheckUpdate)) maybeAutoCheckUpdate();
     }
 
     private void requestNotificationPermission() {

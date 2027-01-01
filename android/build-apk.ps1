@@ -3,7 +3,7 @@
 # Com -ServerUrl, grava o endereço em default_server (strings.xml) antes de compilar.
 # O motor de torrent nativo (libtorrent4j) é baixado do Maven Central por fetch-torrent-libs.ps1
 # na primeira compilação (fica em .toolchain\libs, fora do git).
-param([string]$ServerUrl = '', [string]$VersionName = '1.5.0', [int]$VersionCode = 9)
+param([string]$ServerUrl = '', [string]$VersionName = '1.5.1', [int]$VersionCode = 10)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $tc = Join-Path $root '.toolchain'
@@ -138,7 +138,7 @@ $versionInfo = [ordered]@{
     sha256 = $sha
     size = $size
     publishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    notes = 'Player nativo (MKV/HEVC/legendas embutidas), downloads em segundo plano com notificação, PiP e áudio em segundo plano, fila "Preparar viagem" e atualização dentro do app.'
+    notes = 'Novidades ao abrir após atualizar, player nativo (MKV/HEVC/legendas embutidas), downloads em segundo plano com notificação, PiP e áudio em segundo plano, fila "Preparar viagem" e atualização dentro do app.'
 }
 $json = $versionInfo | ConvertTo-Json -Depth 4
 [System.IO.File]::WriteAllText((Join-Path $publicApp 'version.json'), $json, (New-Object System.Text.UTF8Encoding $false))

@@ -1202,7 +1202,7 @@ final class OfflineManager implements TorrentEngine.OfflineListener {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(8000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "EmmanFlixAndroid/1.5.0");
+            conn.setRequestProperty("User-Agent", "EmmanFlixAndroid/" + UpdateManager.VERSION_NAME);
             if (conn.getResponseCode() != 200) return;
             String ct = conn.getContentType();
             if (ct != null && !ct.toLowerCase(Locale.US).startsWith("image/")) return;
