@@ -10,7 +10,7 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/barlow-condensed-800-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=133">
+  <link rel="stylesheet" href="/styles.css?v=134">
 </head>
 <body>
   <div class="route-bar" id="routeBar" aria-hidden="true"></div>
@@ -25,6 +25,8 @@
           <a href="#/" data-nav="home">Início</a>
           <a href="#/movies" data-nav="movies">Filmes</a>
           <a href="#/series" data-nav="series">Séries</a>
+          <a href="#/releases" data-nav="releases">Lançamentos</a>
+          <a href="#/collections" data-nav="collections">Coleções</a>
           <a href="#/library" data-nav="library">Minha Lista</a>
         </nav>
 
@@ -61,13 +63,17 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-5v1.5h3V21H6v-1.5h3V17H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm0 2v9h16V6H4Z"/></svg>
         <span>Séries</span>
       </a>
+      <a href="#/releases" data-nav="releases" aria-label="Lançamentos">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l1.9 5.6L19.5 9l-5.6 1.9L12 16.5l-1.9-5.6L4.5 9l5.6-1.4L12 2Zm6 11 .9 2.6 2.6.9-2.6.9L18 20l-.9-2.6-2.6-.9 2.6-.9L18 13ZM5 14l.8 2.2L8 17l-2.2.8L5 20l-.8-2.2L2 17l2.2-.8L5 14Z"/></svg>
+        <span>Lançamentos</span>
+      </a>
+      <a href="#/collections" data-nav="collections" aria-label="Coleções">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5-10-5Zm0 2.3L18.5 7 12 9.7 5.5 7 12 4.3ZM2 12l10 5 10-5-1.8-.9L12 14.8 3.8 11.1 2 12Zm0 5 10 5 10-5-1.8-.9L12 19.8l-8.2-3.7L2 17Z"/></svg>
+        <span>Coleções</span>
+      </a>
       <a href="#/library" data-nav="library" aria-label="Minha Lista">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.2L5 21V4a1 1 0 0 1 1-1Zm1 2v12.6l5-3 5 3V5H7Z"/></svg>
         <span>Minha Lista</span>
-      </a>
-      <a href="#/search" data-nav="search" aria-label="Pesquisa">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3a7 7 0 1 0 4.24 12.56l4.6 4.6 1.41-1.42-4.6-4.6A7 7 0 0 0 10 3Zm0 2a5 5 0 1 1 0 10 5 5 0 0 1 0-10Z"/></svg>
-        <span>Pesquisa</span>
       </a>
     </nav>
   </div>
@@ -76,6 +82,6 @@
   <div id="player-root"></div>
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js?v=133"></script>
+  <script type="module" src="/js/app.js?v=134"></script>
 </body>
 </html>

@@ -242,6 +242,10 @@ export const api = {
     return `/api/torrent/${infoHash}/subs/${fileIdx}.vtt`
   },
   getManifests: () => getJson('/api/manifests'),
+  // Títulos em pt-BR (dicionário do servidor + tradução automática).
+  localizeTitles: (texts) => getJson('/api/localize', { method: 'POST', body: JSON.stringify({ texts }) }),
+  getCollections: () => getJson('/api/collections'),
+  getCollection: (id) => getJson(`/api/collection?${new URLSearchParams({ id })}`),
   getCatalog (addon, type, id, extra = {}) {
     const parts = []
     for (const [k, v] of Object.entries(extra)) {
@@ -404,6 +408,25 @@ export const store = {
   removeProgress (key) {
     const data = this.getProgress()
     if (key in data) { delete data[key]; writeJson(PROGRESS_KEY, data) }
+  },
+  // Renomeia itens salvos (Minha Lista e histórico) quando o título em inglês
+  // passa a ter uma versão em pt-BR. `map` = { nomeAntigo: nomeNovo }.
+  renameItems (map) {
+    if (!map || typeof map !== 'object') return
+    let changedList = false
+    const list = this.getList()
+    for (const item of list) {
+      const next = map[item?.name]
+      if (next && next !== item.name) { item.name = next; changedList = true }
+    }
+    if (changedList) writeJson(LIST_KEY, list)
+    let changedProgress = false
+    const progress = this.getProgress()
+    for (const entry of Object.values(progress)) {
+      const next = map[entry?.name]
+      if (next && next !== entry.name) { entry.name = next; changedProgress = true }
+    }
+    if (changedProgress) writeJson(PROGRESS_KEY, progress)
   },
   // Um item por título (o episódio mais recente), para a fileira "Continuar assistindo".
   continueWatching () {

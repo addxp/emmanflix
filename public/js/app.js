@@ -2,10 +2,10 @@
 
 import {
   $, $$, api, backdropUrl, debounce, esc, fmtTime, icons, posterUrl, store, toast, translateTexts, yearOf
-} from './api.js?v=133'
-import { closePlayer, isPlayerOpen } from './player.js?v=133'
-import { closePicker, openStreamPicker, isPickerOpen } from './picker.js?v=133'
-import { renderDetail } from './detail.js?v=133'
+} from './api.js?v=134'
+import { closePlayer, isPlayerOpen } from './player.js?v=134'
+import { closePicker, openStreamPicker, isPickerOpen } from './picker.js?v=134'
+import { renderDetail } from './detail.js?v=134'
 
 const viewEl = document.getElementById('view')
 const headerEl = document.getElementById('header')
@@ -63,6 +63,8 @@ function parseRoute () {
   if (!segs.length) return { name: 'home' }
   if (segs[0] === 'movies') return { name: 'catalog', type: 'movie', genre: params.get('genre') || '', sort: params.get('sort') || '' }
   if (segs[0] === 'series') return { name: 'catalog', type: 'series', genre: params.get('genre') || '', sort: params.get('sort') || '' }
+  if (segs[0] === 'releases') return { name: 'releases', year: params.get('year') || '', type: ['movie', 'series'].includes(params.get('type')) ? params.get('type') : 'all' }
+  if (segs[0] === 'collections') return segs[1] ? { name: 'collection', id: segs[1] } : { name: 'collections' }
   if (segs[0] === 'library') return { name: 'library' }
   if (segs[0] === 'search') return { name: 'search', q: params.get('q') || '' }
   if (segs[0] === 'title' && (segs[1] === 'movie' || segs[1] === 'series') && segs[2]) return { name: 'detail', type: segs[1], id: segs[2] }
@@ -73,6 +75,8 @@ function setActiveNav (route) {
   let active = ''
   if (route.name === 'home') active = 'home'
   else if (route.name === 'catalog') active = route.type === 'movie' ? 'movies' : 'series'
+  else if (route.name === 'releases') active = 'releases'
+  else if (route.name === 'collections' || route.name === 'collection') active = 'collections'
   else if (route.name === 'library') active = 'library'
   else if (route.name === 'search') active = 'search'
   $$('.nav a[data-nav], .bottom-nav a[data-nav]').forEach((a) => {
@@ -112,6 +116,9 @@ async function renderRoute ({ keepScroll = false } = {}) {
     if (!keepScroll) pulseRouteIn()
     if (route.name === 'home') await renderHome(token)
     else if (route.name === 'catalog') await renderCatalog(token, route)
+    else if (route.name === 'releases') await renderReleases(token, route)
+    else if (route.name === 'collections') await renderCollections(token)
+    else if (route.name === 'collection') await renderCollection(token, route)
     else if (route.name === 'search') {
       searchInput.value = route.q
       await renderSearch(token, route.q)
@@ -143,7 +150,7 @@ function favButtonHtml (type, meta) {
     data-poster="${esc(meta.poster || '')}" data-background="${esc(meta.background || '')}">${on ? icons.check : icons.plus}</button>`
 }
 
-function cardHtml (meta, type, { fav = true } = {}) {
+function cardHtml (meta, type, { fav = true, sub = '' } = {}) {
   const name = meta.name || ''
   const poster = posterUrl(meta.poster, 'medium')
   return `<div class="card" tabindex="0" role="link" aria-label="${esc(name)}" data-href="#/title/${type}/${encodeURIComponent(meta.id)}">
@@ -155,7 +162,25 @@ function cardHtml (meta, type, { fav = true } = {}) {
       <span class="card-play-hint">${icons.play}</span>
     </div>
     <div class="card-title">${esc(name)}</div>
+    ${sub ? `<div class="card-sub">${esc(sub)}</div>` : ''}
   </div>`
+}
+
+function releaseDate (meta) {
+  const raw = meta?.released || ''
+  if (!raw) return null
+  const t = Date.parse(raw)
+  return Number.isFinite(t) ? new Date(t) : null
+}
+function fmtReleaseDay (date) {
+  return `${String(date.getUTCDate()).padStart(2, '0')}/${String(date.getUTCMonth() + 1).padStart(2, '0')}/${date.getUTCFullYear()}`
+}
+// Ano de estreia da obra (releaseInfo, ex.: "2025–" → "2025"); ignora "released",
+// que em séries antigas pode ser a data de um episódio mais recente.
+function startYearOf (meta) {
+  const raw = meta?.releaseInfo || meta?.year || ''
+  const m = /\b(19|20)\d{2}\b/.exec(String(raw))
+  return m ? m[0] : ''
 }
 
 function skeletonCards (count = 8) {
@@ -344,7 +369,8 @@ function buildHomeRows (heroMeta, recRow) {
     title: 'Lançamentos',
     hint: 'Novidades recentes',
     sources: [rowSource(yearMovie, 'movie'), rowSource(yearSeries, 'series')].filter(Boolean),
-    seeAll: '#/movies?sort=release'
+    sortBy: 'release',
+    seeAll: '#/releases'
   })
   add({
     key: 'movies-popular',
@@ -439,6 +465,20 @@ async function fetchRowMetas (row) {
   }
   if (row.sortBy === 'rating') {
     lists.flat().sort((a, b) => (Number(b.imdbRating) || 0) - (Number(a.imdbRating) || 0)).forEach(push)
+  } else if (row.sortBy === 'release') {
+    // Lançamentos: primeiro os já estreados, do mais recente para o mais antigo;
+    // depois os que ainda não têm data confirmada (sem datas futuras no topo).
+    const now = Date.now()
+    const dated = []
+    const undated = []
+    for (const m of lists.flat()) {
+      const d = releaseDate(m)
+      if (d) {
+        if (d.getTime() <= now) dated.push(m)
+      } else undated.push(m)
+    }
+    dated.sort((a, b) => releaseDate(b).getTime() - releaseDate(a).getTime()).forEach(push)
+    undated.sort((a, b) => (Number(b.imdbRating) || 0) - (Number(a.imdbRating) || 0)).forEach(push)
   } else if (lists.length === 1) {
     lists[0].forEach(push)
   } else {
@@ -867,6 +907,318 @@ async function renderCatalog (token, route) {
 }
 
 // ---------------------------------------------------------------------------
+// Lançamentos (filmes e séries, ordenados pela data de estreia)
+// ---------------------------------------------------------------------------
+
+async function renderReleases (token, route = {}) {
+  document.title = 'Lançamentos — EmmanFlix'
+  const movieInfo = catalogFor('movie', 'year')
+  const seriesInfo = catalogFor('series', 'year')
+  const years = []
+  for (const info of [movieInfo, seriesInfo]) {
+    for (const y of filterOptionsFor(info)) {
+      const s = String(y)
+      if (/^(19|20)\d{2}$/.test(s) && !years.includes(s)) years.push(s)
+    }
+  }
+  years.sort((a, b) => Number(b) - Number(a))
+  const recentYears = years.slice(0, 8)
+  if (!recentYears.length || (!movieInfo && !seriesInfo)) {
+    viewEl.innerHTML = `<div class="page">${emptyStateHtml({
+      icon: icons.film,
+      title: 'Lançamentos indisponíveis',
+      text: 'Nenhum catálogo de lançamentos está disponível nos addons configurados agora.'
+    })}</div>`
+    return
+  }
+  const initialYear = recentYears.includes(String(route.year || '')) ? String(route.year) : recentYears[0]
+  const initialType = ['movie', 'series'].includes(route.type) ? route.type : 'all'
+  const state = { year: initialYear, type: initialType, items: [], loading: false, loaded: false }
+  let loadSeq = 0
+
+  viewEl.innerHTML = `<div class="page releases-page">
+    <header class="page-head">
+      <span class="eyebrow">Novidades no cinema e no streaming</span>
+      <h1 class="page-title">Lançamentos</h1>
+      <p class="page-sub" id="releasesSub">Os títulos mais recentes, ordenados pela data de lançamento.</p>
+    </header>
+    <div class="catalog-toolbar">
+      <div class="toolbar-row">
+        <span class="toolbar-label">Tipo</span>
+        <div class="tabs" id="releaseTypeTabs" role="tablist" aria-label="Tipo"></div>
+      </div>
+      <div class="toolbar-row">
+        <span class="toolbar-label">Ano</span>
+        <div class="tabs filter-tabs" id="releaseYearTabs" role="tablist" aria-label="Ano"></div>
+      </div>
+    </div>
+    <div class="grid" id="releasesGrid">${skeletonCards(12)}</div>
+  </div>`
+
+  const subEl = $('#releasesSub', viewEl)
+  const typeTabs = $('#releaseTypeTabs', viewEl)
+  const yearTabs = $('#releaseYearTabs', viewEl)
+  const gridEl = $('#releasesGrid', viewEl)
+
+  function syncHash () {
+    const params = new URLSearchParams()
+    if (state.type !== 'all') params.set('type', state.type)
+    if (state.year) params.set('year', state.year)
+    const qs = params.toString()
+    try { history.replaceState(null, '', qs ? `#/releases?${qs}` : '#/releases') } catch { /* ignora */ }
+  }
+
+  function currentItems () {
+    return state.type === 'all' ? state.items : state.items.filter((m) => m.type === state.type)
+  }
+
+  function updateSub () {
+    const shown = currentItems().length
+    subEl.textContent = state.loading
+      ? `Carregando lançamentos de ${state.year}…`
+      : `${shown} ${shown === 1 ? 'título' : 'títulos'} · ${state.year} · ordenados por data de estreia`
+  }
+
+  function renderTypeTabs () {
+    const defs = [['all', 'Todos'], ['movie', 'Filmes'], ['series', 'Séries']]
+    typeTabs.innerHTML = defs.map(([val, label]) => `<button class="tab ${state.type === val ? 'active' : ''}" data-release-type="${val}" role="tab" aria-selected="${state.type === val}">${label}</button>`).join('')
+    typeTabs.querySelectorAll('[data-release-type]').forEach((btn) => btn.addEventListener('click', () => {
+      if (state.type === btn.dataset.releaseType) return
+      state.type = btn.dataset.releaseType
+      renderTypeTabs()
+      renderGrid()
+      syncHash()
+    }))
+  }
+
+  function renderYearTabs () {
+    yearTabs.innerHTML = recentYears.map((y) => `<button class="tab tab-sm ${state.year === y ? 'active' : ''}" data-release-year="${y}" role="tab" aria-selected="${state.year === y}">${y}</button>`).join('')
+    yearTabs.querySelectorAll('[data-release-year]').forEach((btn) => btn.addEventListener('click', () => {
+      if (state.year === btn.dataset.releaseYear) return
+      state.year = btn.dataset.releaseYear
+      renderYearTabs()
+      syncHash()
+      loadYear()
+    }))
+  }
+
+  function renderGrid () {
+    const shown = currentItems()
+    if (!state.loaded) return
+    if (!shown.length) {
+      const kind = state.type === 'series' ? 'séries' : state.type === 'movie' ? 'filmes' : 'títulos'
+      gridEl.innerHTML = `<div style="grid-column:1/-1">${emptyStateHtml({
+        icon: icons.film,
+        title: 'Nenhum lançamento neste filtro',
+        text: `Não há ${kind} de ${esc(state.year)} nos catálogos agora. Tente outro ano ou tipo.`
+      })}</div>`
+      updateSub()
+      return
+    }
+    gridEl.innerHTML = shown.map((m) => {
+      const kind = m.type === 'series' ? 'Série' : 'Filme'
+      return cardHtml(m, m.type, { sub: `${kind} · ${m._releaseLabel || state.year}` })
+    }).join('')
+    updateSub()
+  }
+
+  async function loadYear () {
+    const seq = ++loadSeq
+    state.loading = true
+    state.loaded = false
+    state.items = []
+    gridEl.innerHTML = skeletonCards(12)
+    updateSub()
+    const sources = []
+    for (const [type, info] of [['movie', movieInfo], ['series', seriesInfo]]) {
+      if (!info) continue
+      for (const skip of [0, 50]) {
+        sources.push(
+          api.getCatalog(info.addon, type, info.catalog.id, { genre: state.year, skip })
+            .then((data) => (data.metas || [])
+              .filter((m) => m && m.id)
+              .map((m) => ({ ...m, type: m.type === 'movie' || m.type === 'series' ? m.type : type })))
+            .catch(() => [])
+        )
+      }
+    }
+    const groups = await Promise.all(sources)
+    if (token !== renderToken || seq !== loadSeq) return
+    const cutoff = Date.now() + 24 * 60 * 60 * 1000
+    const seen = new Set()
+    const items = []
+    for (const meta of groups.flat()) {
+      // O catálogo de um ano do Cinemeta pode trazer itens de outro ano
+      // (ex.: filme de 1993 ou série de 2027); mantém apenas os do ano da aba.
+      const startYear = startYearOf(meta)
+      if (startYear && startYear !== state.year) continue
+      const released = releaseDate(meta)
+      const releasedInYear = !!released && released.getUTCFullYear() === Number(state.year)
+      // Deixa de fora estreias anunciadas para o futuro dentro do ano selecionado.
+      if (releasedInYear && released.getTime() > cutoff) continue
+      const key = `${meta.type}:${meta.id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      items.push({
+        ...meta,
+        // Ordena/exibe a data apenas quando ela pertence ao ano da aba; séries
+        // antigas com episódios recentes entram sem data (só o ano).
+        _releaseAt: releasedInYear ? released.getTime() : 0,
+        _releaseLabel: releasedInYear ? fmtReleaseDay(released) : state.year
+      })
+    }
+    items.sort((a, b) => (b._releaseAt - a._releaseAt) || ((Number(b.imdbRating) || 0) - (Number(a.imdbRating) || 0)) || String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR'))
+    state.items = items
+    state.loading = false
+    state.loaded = true
+    renderGrid()
+  }
+
+  syncHash()
+  renderTypeTabs()
+  renderYearTabs()
+  await loadYear()
+}
+
+// ---------------------------------------------------------------------------
+// Coleções (sagas e universos em ordem)
+// ---------------------------------------------------------------------------
+
+async function renderCollections (token) {
+  document.title = 'Coleções — EmmanFlix'
+  viewEl.innerHTML = `<div class="page collections-page">
+    <header class="page-head">
+      <span class="eyebrow">Sagas e universos</span>
+      <h1 class="page-title">Coleções</h1>
+      <p class="page-sub" id="collectionsSub">Maratonas organizadas na ordem certa, de universos gigantes a grandes filmografias.</p>
+    </header>
+    <div class="collections-grid" id="collectionsGrid">${Array.from({ length: 6 }, () => '<div class="sk-collection sk-block"></div>').join('')}</div>
+  </div>`
+
+  let data
+  try {
+    data = await api.getCollections()
+  } catch (err) {
+    if (token !== renderToken) return
+    $('#collectionsGrid', viewEl).outerHTML = emptyStateHtml({
+      icon: icons.compass,
+      title: 'Não foi possível carregar as coleções',
+      text: esc(err.message || 'Tente novamente em instantes.'),
+      action: '<button class="btn btn-primary btn-sm" id="collectionsRetry">Tentar novamente</button>'
+    })
+    $('#collectionsRetry', viewEl)?.addEventListener('click', () => renderRoute())
+    return
+  }
+  if (token !== renderToken) return
+  const collections = Array.isArray(data?.collections) ? data.collections : []
+  const grid = $('#collectionsGrid', viewEl)
+  if (!collections.length) {
+    grid.outerHTML = emptyStateHtml({
+      icon: icons.compass,
+      title: 'Nenhuma coleção disponível',
+      text: 'As coleções temáticas ainda não foram configuradas.'
+    })
+    return
+  }
+  $('#collectionsSub', viewEl).textContent = `${collections.length} coleções para maratonar em ordem — universos, sagas e grandes filmografias.`
+  grid.innerHTML = collections.map((c) => {
+    const bgSrc = c.cover?.background ? backdropUrl(c.cover.background, 'large') : (c.cover?.poster ? posterUrl(c.cover.poster, 'large') : '')
+    const counts = []
+    if (c.movieCount) counts.push(`${c.movieCount} ${c.movieCount === 1 ? 'filme' : 'filmes'}`)
+    if (c.seriesCount) counts.push(`${c.seriesCount} ${c.seriesCount === 1 ? 'série' : 'séries'}`)
+    const countText = `${c.count} ${c.count === 1 ? 'título' : 'títulos'}${counts.length ? ` · ${counts.join(' + ')}` : ''}`
+    return `<a class="collection-card" href="#/collections/${encodeURIComponent(c.id)}" aria-label="${esc(c.name)} — ${esc(c.tagline || 'coleção')}">
+      <div class="collection-art">
+        ${bgSrc ? `<img loading="lazy" decoding="async" src="${esc(bgSrc)}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ''}
+        <div class="collection-fallback">${esc(c.name)}</div>
+        <div class="collection-shade" aria-hidden="true"></div>
+        <span class="collection-count">${esc(countText)}</span>
+        <div class="collection-copy">
+          <span class="collection-tag">${esc(c.tagline || 'Coleção')}</span>
+          <h2>${esc(c.name)}</h2>
+          <p>${esc(c.description || '')}</p>
+          <span class="collection-cta">Ver coleção ${icons.right}</span>
+        </div>
+      </div>
+    </a>`
+  }).join('')
+}
+
+async function renderCollection (token, route) {
+  viewEl.innerHTML = '<div class="collection-page"><div class="collection-loading"><span class="spinner"></span><span>Montando a coleção…</span></div></div>'
+  let data
+  try {
+    data = await api.getCollection(route.id)
+  } catch (err) {
+    if (token !== renderToken) return
+    const notFound = err?.status === 404
+    document.title = `${notFound ? 'Coleção não encontrada' : 'Erro'} — EmmanFlix`
+    viewEl.innerHTML = `<div class="page">${emptyStateHtml({
+      icon: icons.compass,
+      title: notFound ? 'Coleção não encontrada' : 'Não foi possível carregar a coleção',
+      text: notFound ? 'Essa coleção não existe ou foi removida.' : esc(err.message || 'Tente novamente em instantes.'),
+      action: `<div class="empty-actions">${notFound ? '' : '<button class="btn btn-primary btn-sm" id="collectionRetry">Tentar novamente</button>'}<a class="btn btn-glass btn-sm" href="#/collections">Ver todas as coleções</a></div>`
+    })}</div>`
+    $('#collectionRetry', viewEl)?.addEventListener('click', () => renderRoute({ keepScroll: true }))
+    return
+  }
+  if (token !== renderToken) return
+
+  const items = Array.isArray(data?.items) ? data.items.filter((m) => m && m.id) : []
+  const name = data?.name || 'Coleção'
+  document.title = `${name} — Coleções — EmmanFlix`
+  const first = items[0]
+  const coverMeta = items.find((m) => m.id === data.cover?.id && m.type === data.cover?.type) || first
+  const withBg = items.find((m) => m.background) || coverMeta
+  let bg = ''
+  if (withBg?.background) bg = backdropUrl(withBg.background, 'large')
+  else if (coverMeta?.poster) bg = posterUrl(coverMeta.poster, 'large')
+
+  const metaBits = [`${items.length} ${items.length === 1 ? 'título' : 'títulos'}`]
+  if (data.movieCount) metaBits.push(`${data.movieCount} ${data.movieCount === 1 ? 'filme' : 'filmes'}`)
+  if (data.seriesCount) metaBits.push(`${data.seriesCount} ${data.seriesCount === 1 ? 'série' : 'séries'}`)
+  metaBits.push('Em ordem')
+
+  viewEl.innerHTML = `<div class="collection-page">
+    <section class="collection-hero">
+      ${bg ? `<div class="collection-hero-bg" style="background-image:url('${esc(bg)}')"></div>` : ''}
+      <div class="collection-hero-shade" aria-hidden="true"></div>
+      <div class="collection-hero-inner">
+        <a class="back-link" href="#/collections">${icons.back} Todas as coleções</a>
+        <span class="detail-eyebrow">${esc(data.tagline || 'Coleção')}</span>
+        <h1 class="collection-title">${esc(name)}</h1>
+        <p class="collection-desc">${esc(data.description || '')}</p>
+        <div class="collection-meta">${metaBits.map((b) => `<span>${esc(b)}</span>`).join('')}</div>
+        ${first ? `<div class="collection-actions"><a class="btn btn-primary btn-lg" href="#/title/${first.type}/${encodeURIComponent(first.id)}">${icons.play} Começar pelo 1º</a></div>` : ''}
+      </div>
+    </section>
+    <div class="collection-body">
+      ${items.length ? `
+        <div class="section-head section-head-inline">
+          <div class="section-heading">
+            <span class="section-eyebrow">Ordem da coleção</span>
+            <div class="section-title-row">
+              <h2>Assista nesta ordem</h2>
+              <span class="hint">${items.length} ${items.length === 1 ? 'título' : 'títulos'}</span>
+            </div>
+          </div>
+        </div>
+        <div class="grid">${items.map((m, i) => cardHtml(m, m.type, {
+          sub: [`${i + 1}º`, m.type === 'series' ? 'Série' : 'Filme', yearOf(m)].filter(Boolean).join(' · ')
+        })).join('')}</div>
+      ` : emptyStateHtml({
+        icon: icons.film,
+        title: 'Coleção vazia',
+        text: 'Não foi possível carregar os títulos desta coleção agora. Tente novamente em instantes.',
+        action: '<button class="btn btn-primary btn-sm" id="collectionRetry">Tentar novamente</button>'
+      })}
+      ${data.missing?.length ? `<p class="collection-note">${data.missing.length} ${data.missing.length === 1 ? 'título não foi encontrado' : 'títulos não foram encontrados'} no catálogo agora e ${data.missing.length === 1 ? 'ficou' : 'ficaram'} de fora desta lista.</p>` : ''}
+    </div>
+  </div>`
+  $('#collectionRetry', viewEl)?.addEventListener('click', () => renderRoute({ keepScroll: true }))
+}
+
+// ---------------------------------------------------------------------------
 // Busca
 // ---------------------------------------------------------------------------
 
@@ -1190,6 +1542,28 @@ function bindGlobalEvents () {
 // Inicialização
 // ---------------------------------------------------------------------------
 
+// Nomes salvos antes da localização (Minha Lista / progresso) são atualizados
+// para o título em pt-BR assim que o servidor conhece a tradução.
+async function syncSavedTitles () {
+  const names = new Set()
+  for (const item of store.getList()) if (item?.name) names.add(String(item.name))
+  for (const entry of Object.values(store.getProgress())) if (entry?.name) names.add(String(entry.name))
+  const list = [...names]
+  if (!list.length) return false
+  try {
+    const res = await api.localizeTitles(list)
+    const trs = Array.isArray(res?.translations) ? res.translations : []
+    const map = {}
+    list.forEach((n, i) => {
+      const pt = String(trs[i] ?? '').trim()
+      if (pt && pt !== n) map[n] = pt
+    })
+    if (!Object.keys(map).length) return false
+    store.renameItems(map)
+    return true
+  } catch { return false }
+}
+
 async function init () {
   bindGlobalEvents()
   try {
@@ -1201,6 +1575,10 @@ async function init () {
   document.documentElement.dataset.ffmpeg = boot?.ffmpeg?.available ? '1' : '0'
   metaAddons = boot.addons.filter((a) => supports(a.manifest, 'catalog') || supports(a.manifest, 'meta'))
   await renderRoute()
+  syncSavedTitles().then((changed) => {
+    if (!changed) return
+    if (currentRoute.name === 'library' || currentRoute.name === 'home') renderRoute({ keepScroll: true })
+  })
 }
 
 init()

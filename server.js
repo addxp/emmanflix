@@ -17,6 +17,8 @@ import WebTorrent from 'webtorrent'
 import ffmpegStatic from 'ffmpeg-static'
 import { StreamStore, createPieceStream, scheduleEvict } from './stream-engine.js'
 import { createTranslator } from './translate.js'
+import { createTitleLocalizer } from './titles.js'
+import { COLLECTIONS } from './collections.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PUBLIC_DIR = path.join(__dirname, 'public')
@@ -101,6 +103,14 @@ await fsp.mkdir(DATA_DIR, { recursive: true })
 const translator = createTranslator({
   cacheFile: path.join(DATA_DIR, 'translations.json'),
   target: config.translateTarget || 'pt-BR',
+  enabled: config.translate !== false
+})
+
+// Títulos em pt-BR: dicionário local (titles.js) + tradução automática em cache
+// (data/titles.json). Aplicado nas respostas de catálogo, meta, busca e coleções.
+const titleLocalizer = createTitleLocalizer({
+  translator,
+  cacheFile: path.join(DATA_DIR, 'titles.json'),
   enabled: config.translate !== false
 })
 
@@ -256,6 +266,29 @@ function findCatalogWithExtra (manifest, type, extraName) {
 
 function validType (t) { return t === 'movie' || t === 'series' }
 function validId (id) { return typeof id === 'string' && /^[A-Za-z0-9:_-]{1,120}$/.test(id) }
+
+function addonForMeta (type = 'movie') {
+  const candidates = addons.filter((a) => supportsResource(a.manifest, 'meta', type))
+  return candidates.find((a) => /cinemeta/i.test(a.base)) || candidates[0] || null
+}
+
+async function mapLimit (items, limit, fn) {
+  const out = new Array(items.length)
+  let next = 0
+  async function worker () {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i], i)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker))
+  return out
+}
+
+async function localizeCatalogPayload (data) {
+  if (!data || !Array.isArray(data.metas)) return data
+  return { ...data, metas: await titleLocalizer.localizeMetas(data.metas) }
+}
 
 // ---------------------------------------------------------------------------
 // WebTorrent + ffmpeg
@@ -838,6 +871,101 @@ async function handleApi (req, res, url) {
     return
   }
 
+  // POST /api/localize { texts: [...] } -> títulos em pt-BR (dicionário + tradutor).
+  if (pathname === '/api/localize' && method === 'POST') {
+    let body
+    try { body = await readJson(req, 256 * 1024) } catch (err) { fail(res, 400, 'json_invalido', err.message); return }
+    const texts = Array.isArray(body.texts) ? body.texts.slice(0, 200).map((t) => String(t ?? '').slice(0, 200)) : []
+    if (!texts.length) { json(res, 200, { translations: [] }); return }
+    const translations = await titleLocalizer.localizeTexts(texts)
+    json(res, 200, { translations })
+    return
+  }
+
+  // GET /api/collections -> lista de coleções temáticas (com capa e contagem).
+  if (pathname === '/api/collections' && method === 'GET') {
+    const cacheKey = 'collections:index:v1'
+    const cached = cacheGet(cacheKey)
+    if (cached) { json(res, 200, cached); return }
+    const metaAddon = addonForMeta('movie') || addonForMeta('series')
+    const list = await mapLimit(COLLECTIONS, 6, async (c) => {
+      let coverMeta = null
+      if (metaAddon) {
+        try {
+          const data = await fetchJson(`${metaAddon.base}/meta/${c.cover.type}/${encodeURIComponent(c.cover.id)}.json`, 12000)
+          coverMeta = data?.meta || null
+        } catch { /* capa cai no gradiente do cliente */ }
+      }
+      let coverName = ''
+      if (coverMeta) {
+        const localized = await titleLocalizer.localizeMeta(coverMeta)
+        coverName = localized?.name || coverMeta.name || ''
+      }
+      const movieCount = c.items.filter((i) => i.type === 'movie').length
+      const seriesCount = c.items.filter((i) => i.type === 'series').length
+      return {
+        id: c.id,
+        name: c.name,
+        tagline: c.tagline || '',
+        description: c.description || '',
+        count: c.items.length,
+        movieCount,
+        seriesCount,
+        cover: {
+          type: c.cover.type,
+          id: c.cover.id,
+          name: coverName,
+          poster: coverMeta?.poster || '',
+          background: coverMeta?.background || ''
+        }
+      }
+    })
+    const payload = { collections: list }
+    cacheSet(cacheKey, payload, 6 * 60 * 60 * 1000)
+    json(res, 200, payload)
+    return
+  }
+
+  // GET /api/collection?id=marvel -> itens da coleção em ordem, com metadados completos.
+  if (pathname === '/api/collection' && method === 'GET') {
+    const id = url.searchParams.get('id') || ''
+    const def = COLLECTIONS.find((c) => c.id === id)
+    if (!def) { fail(res, 404, 'colecao_nao_encontrada'); return }
+    const cacheKey = `collection:${def.id}:v1`
+    const cached = cacheGet(cacheKey)
+    if (cached) { json(res, 200, cached); return }
+    const metaAddon = addonForMeta('movie') || addonForMeta('series')
+    if (!metaAddon) { fail(res, 503, 'sem_addon_de_metadados'); return }
+    const fetched = await mapLimit(def.items, 8, async (it) => {
+      try {
+        const data = await fetchJson(`${metaAddon.base}/meta/${it.type}/${encodeURIComponent(it.id)}.json`, 12000)
+        const meta = data?.meta
+        if (!meta || !meta.id) return null
+        return { ...meta, type: meta.type === 'series' || meta.type === 'movie' ? meta.type : it.type }
+      } catch { return null }
+    })
+    const valid = fetched.filter(Boolean)
+    const items = await titleLocalizer.localizeMetas(valid)
+    const present = new Set(valid.map((m) => `${m.type}:${m.id}`))
+    const missing = def.items.filter((it) => !present.has(`${it.type}:${it.id}`)).map((it) => it.id)
+    const payload = {
+      id: def.id,
+      name: def.name,
+      tagline: def.tagline || '',
+      description: def.description || '',
+      count: items.length,
+      requestedCount: def.items.length,
+      movieCount: items.filter((m) => m.type === 'movie').length,
+      seriesCount: items.filter((m) => m.type === 'series').length,
+      cover: { type: def.cover.type, id: def.cover.id },
+      missing,
+      items
+    }
+    cacheSet(cacheKey, payload, missing.length ? 5 * 60 * 1000 : 6 * 60 * 60 * 1000)
+    json(res, 200, payload)
+    return
+  }
+
   // GET /api/catalog?addon=...&type=movie&id=top&extra=genre=Action&skip=0
   if (pathname === '/api/catalog' && method === 'GET') {
     const base = url.searchParams.get('addon') || ''
@@ -849,11 +977,11 @@ async function handleApi (req, res, url) {
     if (!addon) { fail(res, 404, 'addon_nao_encontrado'); return }
     const target = `${addon.base}/catalog/${type}/${encodeURIComponent(id)}${extra ? '/' + extra : ''}.json`
     const cached = cacheGet(target)
-    if (cached) { json(res, 200, cached); return }
+    if (cached) { json(res, 200, await localizeCatalogPayload(cached)); return }
     try {
       const data = await fetchJson(target, 15000)
       cacheSet(target, data, 10 * 60 * 1000)
-      json(res, 200, data)
+      json(res, 200, await localizeCatalogPayload(data))
     } catch (err) {
       fail(res, 502, 'addon_falhou', err.message)
     }
@@ -873,12 +1001,15 @@ async function handleApi (req, res, url) {
     for (const addon of candidates) {
       const target = `${addon.base}/meta/${type}/${encodeURIComponent(id)}.json`
       const cached = cacheGet(target)
-      if (cached) { json(res, 200, { ...cached, _addon: addon.base }); return }
+      if (cached) {
+        json(res, 200, { ...cached, meta: await titleLocalizer.localizeMeta(cached.meta), _addon: addon.base })
+        return
+      }
       try {
         const data = await fetchJson(target, 15000)
         if (data && data.meta) {
           cacheSet(target, data, 6 * 60 * 60 * 1000)
-          json(res, 200, { ...data, _addon: addon.base })
+          json(res, 200, { ...data, meta: await titleLocalizer.localizeMeta(data.meta), _addon: addon.base })
           return
         }
       } catch { /* tenta o próximo addon */ }
@@ -894,30 +1025,38 @@ async function handleApi (req, res, url) {
     const cacheKey = `search:${q.toLowerCase()}`
     const cached = cacheGet(cacheKey)
     if (cached) { json(res, 200, cached); return }
+    const queries = [q]
+    for (const alt of titleLocalizer.suggestOriginalQueries(q)) {
+      if (alt && !queries.some((x) => x.toLowerCase() === alt.toLowerCase())) queries.push(alt)
+      if (queries.length >= 4) break
+    }
     const tasks = []
-    for (const addon of addons) {
-      for (const type of ['movie', 'series']) {
-        const catalog = findCatalogWithExtra(addon.manifest, type, 'search')
-        if (!catalog) continue
-        const target = `${addon.base}/catalog/${type}/${encodeURIComponent(catalog.id)}/search=${encodeURIComponent(q)}.json`
-        tasks.push(
-          fetchJson(target, 12000).then((data) => {
-            const metas = Array.isArray(data?.metas) ? data.metas : []
-            return metas.map((m) => ({ ...m, type: m.type || type, _addon: addon.base }))
-          }).catch(() => [])
-        )
+    for (const query of queries) {
+      for (const addon of addons) {
+        for (const type of ['movie', 'series']) {
+          const catalog = findCatalogWithExtra(addon.manifest, type, 'search')
+          if (!catalog) continue
+          const target = `${addon.base}/catalog/${type}/${encodeURIComponent(catalog.id)}/search=${encodeURIComponent(query)}.json`
+          tasks.push(
+            fetchJson(target, 12000).then((data) => {
+              const metas = Array.isArray(data?.metas) ? data.metas : []
+              return metas.map((m) => ({ ...m, type: m.type || type, _addon: addon.base }))
+            }).catch(() => [])
+          )
+        }
       }
     }
     if (!tasks.length) { fail(res, 503, 'sem_addon_de_busca'); return }
     const groups = await Promise.all(tasks)
     const seen = new Set()
-    const results = []
+    const merged = []
     for (const meta of groups.flat()) {
       const key = `${meta.type}:${meta.id}`
       if (seen.has(key)) continue
       seen.add(key)
-      results.push(meta)
+      merged.push(meta)
     }
+    const results = await titleLocalizer.localizeMetas(merged)
     const payload = { query: q, results }
     cacheSet(cacheKey, payload, 10 * 60 * 1000)
     json(res, 200, payload)
@@ -1092,7 +1231,7 @@ server.listen(PORT, HOST, async () => {
   console.log('')
   console.log(`  EmmanFlix v${VERSION} — streaming pessoal, sem anúncios`)
   console.log(`  Aberto em: http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`)
-  await Promise.all([loadAddons(), detectFfmpeg(), translator.load()])
+  await Promise.all([loadAddons(), detectFfmpeg(), translator.load(), titleLocalizer.load()])
   console.log(`  Addons ativos: ${addons.map((a) => a.manifest.name || a.base).join(', ') || 'nenhum (edite config.json)'}`)
   console.log(`  ffmpeg: ${ffmpeg.available ? `${ffmpeg.version} (${ffmpeg.source})` : 'indisponível — apenas MP4/WebM tocarão'}`)
   console.log(`  Buffer de streaming: ${Math.round(AHEAD_BYTES / (1024 * 1024))} MB em RAM · tradução: ${config.translate !== false ? 'ativa' : 'desligada'}`)

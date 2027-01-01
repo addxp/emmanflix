@@ -2,9 +2,9 @@
 
 import {
   $, api, backdropUrl, certLabel, esc, fmtTime, icons, isNativeOffline, posterUrl, progressKey, store, toast, translateTexts, yearOf
-} from './api.js?v=133'
-import { openStreamPicker } from './picker.js?v=133'
-import { openTravelPlanner } from './travel.js?v=133'
+} from './api.js?v=134'
+import { openStreamPicker } from './picker.js?v=134'
+import { openTravelPlanner } from './travel.js?v=134'
 
 const STATUS_PT = {
   'returning series': 'Em andamento',
@@ -26,11 +26,12 @@ function makeEp (v) {
   return {
     id: v.id,
     season: Number(v.season) || 0,
-    episode: Number(v.episode) || 0,
-    title: v.title || '',
-    overview: v.overview || '',
+    episode: Number(v.episode ?? v.number) || 0,
+    // O Cinemeta entrega o título do episódio em `name`; alguns addons usam `title`.
+    title: v.title || v.name || '',
+    overview: v.overview || v.description || '',
     thumbnail: v.thumbnail || '',
-    released: v.released || ''
+    released: v.released || v.firstAired || ''
   }
 }
 
@@ -139,6 +140,7 @@ export async function renderDetail (viewEl, route, ctx) {
 
   const id = meta.id
   const name = meta.name || 'Sem título'
+  const originalName = String(meta.nameOriginal || '').trim()
   const realType = meta.type === 'series' ? 'series' : (meta.type === 'movie' ? 'movie' : type)
   const isSeries = realType === 'series'
   document.title = `${name} — EmmanFlix`
@@ -214,6 +216,7 @@ export async function renderDetail (viewEl, route, ctx) {
         <div class="detail-info">
           <span class="detail-eyebrow">${eyebrow}</span>
           <h1 class="detail-title">${esc(name)}</h1>
+          ${originalName && originalName !== name ? `<p class="detail-original-title">Título original: <span lang="en">${esc(originalName)}</span></p>` : ''}
           <div class="detail-meta">${metaBits.join('<span class="sep"></span>')}</div>
           ${genres.length ? `<div class="detail-genres">${genres.map((g) => `<a class="chip genre-chip" href="${catalogBase}?genre=${encodeURIComponent(g)}&sort=popular" title="Ver ${esc(ctx.genreLabel ? ctx.genreLabel(g) : g)}">${esc(ctx.genreLabel ? ctx.genreLabel(g) : g)}</a>`).join('')}</div>` : ''}
           ${meta.description ? `<p class="detail-desc">${esc(meta.description)}</p>` : ''}
@@ -416,6 +419,21 @@ export async function renderDetail (viewEl, route, ctx) {
           if (trs[i] && x.el.isConnected) x.el.textContent = trs[i]
         })
       }).catch(() => { /* mantém o original */ })
+    }
+
+    // Traduz os títulos dos episódios pelo dicionário do servidor (em segundo plano).
+    const titleItems = [...listEl.querySelectorAll('.ep[data-ep-index]')]
+      .map((btn) => ({ ep: list[Number(btn.dataset.epIndex)], el: btn.querySelector('.ep-title') }))
+      .filter((x) => x.ep && x.el && x.ep.title)
+    if (titleItems.length) {
+      api.localizeTitles(titleItems.map((x) => x.ep.title)).then((res) => {
+        if (ctx.isStale() || myToken !== epRenderToken) return
+        const trs = Array.isArray(res?.translations) ? res.translations : []
+        titleItems.forEach((x, i) => {
+          const pt = String(trs[i] ?? '').trim()
+          if (pt && pt !== x.ep.title && x.el.isConnected) x.el.textContent = pt
+        })
+      }).catch(() => { /* mantém o título original */ })
     }
   }
 

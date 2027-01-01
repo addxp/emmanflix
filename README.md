@@ -71,6 +71,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\status.ps1
 - **Nuvem (produção):** a produção fica na **Square Cloud** — **https://emmanflix.squareweb.app** (PIX, tráfego ilimitado, sem dormir; detalhes em [`DEPLOY-SQUARECLOUD.md`](DEPLOY-SQUARECLOUD.md)). O Render Free (`https://emmanflix.onrender.com`, 5 GB/mês e sono após 15 min) virou legado e não é mais usado pelo APK; a documentação antiga continua em [`DEPLOY-RENDER.md`](DEPLOY-RENDER.md).
 - **Segurança:** o túnel expõe o EmmanFlix publicamente para quem tiver a URL (aleatória, sem senha). Compartilhe só com amigos; um login/domínio próprio pode ser adicionado depois.
 
+## Títulos em português, Coleções e Lançamentos
+
+- **Títulos em pt-BR no servidor:** filmes, séries, episódios e itens salvos aparecem com o nome em português no site, no app Android (WebView) e na TV. A tradução é feita no servidor (`titles.js`): dicionário curado com mais de mil títulos oficiais em pt-BR, fallback pelo Google Tradutor (timeout de 4 s por lote para não travar o catálogo) e cache em `data/titles.json`. As rotas `/api/catalog`, `/api/meta`, `/api/search`, `/api/collection` e `/api/localize` devolvem `name` em pt-BR e `nameOriginal` quando o nome original é diferente. A página de detalhes mostra “Título original: …”, os títulos dos episódios são traduzidos em segundo plano e a busca entende o nome em português (ex.: “Um Sonho de Liberdade” encontra *The Shawshank Redemption*). Itens salvos em Minha Lista/Continuar assistindo antes da mudança são renomeados sozinhos ao abrir o site.
+- **Coleções (`#/collections`):** 21 coleções temáticas em ordem curada — Universo Marvel (MCU), X-Men e Wolverine, DC Comics, Harry Potter e Animais Fantásticos, Star Wars, O Senhor dos Anéis e O Hobbit, Velozes e Furiosos, Missão: Impossível, Piratas do Caribe, Jurassic Park e Jurassic World, Matrix, Alien e Predador, O Exterminador do Futuro, John Wick, Rocky e Creed, Jason Bourne, Indiana Jones, Pixar, Quentin Tarantino, Christopher Nolan e Studio Ghibli. Cada card traz capa, contagem (filmes/séries) e descrição; a página da coleção (`#/collections/:id`) tem hero com backdrop, botão “Começar pelo 1º” e a grade na ordem recomendada com posição, tipo e ano.
+- **Lançamentos (`#/releases`):** página própria com abas de tipo (Todos, Filmes, Séries) e de ano (os 8 anos mais recentes do catálogo Cinemeta, começando pelo ano corrente), combinando os catálogos de filmes e séries. A lista é ordenada pela data de estreia (mais recente primeiro; itens sem data ficam no fim), descartando estreias futuras e itens de outro ano, e cada card mostra tipo e data (dd/mm/aaaa, ou só o ano quando não há data). Os filtros ficam no endereço (`#/releases?type=movie&year=2026`). A fileira “Lançamentos” da home usa a mesma ordenação por data e o “Ver tudo” leva para `#/releases`.
+- **Navegação:** o menu do desktop e a barra inferior do celular ganharam **Lançamentos** e **Coleções** (6 itens no celular: Início, Filmes, Séries, Lançamentos, Coleções e Minha Lista; a pesquisa continua no campo do topo).
+
 ## O que mudou na versão 1.2 (EmmanFlix)
 
 - **Nova identidade visual:** marca EmmanFlix em tipografia condensada (“Emman” branco + “Flix” vermelho), fundo `#0A0A0D`, superfícies grafite, acento vermelho, títulos em Barlow Condensed e textos em Manrope — ambas servidas localmente (`public/fonts/`), favicon próprio e visual minimalista inspirado em serviços de streaming premium.
@@ -109,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\status.ps1
 | `ffmpegPath` | `""` | Caminho de um ffmpeg próprio (vazio = embutido do `ffmpeg-static` ou do sistema) |
 | `torrentIdleMinutes` | `30` | Remove torrents sem uso após N minutos |
 | `streamBufferMB` | `32` | Buffer em RAM por vídeo em reprodução (32 MB deixa folga no plano de 1 GB; o padrão do código é 64) |
-| `translate` | `true` | Traduz sinopses/descrições para pt-BR |
+| `translate` | `true` | Traduz sinopses/descrições e títulos sem dicionário (via Google Tradutor) para pt-BR |
 | `translateTarget` | `pt-BR` | Idioma de destino da tradução |
 
 Se o `config.json` tiver o Torrentio antigo (`https://torrentio.strem.fun/manifest.json`), o servidor migra automaticamente para a URL com idioma e ordenação por seeds. Para voltar aos padrões, apague o arquivo e reinicie.
@@ -119,9 +126,12 @@ Se o `config.json` tiver o Torrentio antigo (`https://torrentio.strem.fun/manife
 - `GET /api/health` — status e versão do servidor.
 - `GET /api/app/version` — manifesto da atualização do app Android (`version`, `versionCode`, `path`, `sha256`, `size`, `publishedAt`, `notes`), lido de `public/app/version.json` com `Cache-Control: no-store` (outros métodos → 405 JSON). O APK publicado fica em `GET /app/EmmanFlix.apk` (MIME `application/vnd.android.package-archive`, `Cache-Control: no-cache`, `GET`/`HEAD`).
 - `GET /api/manifests` — addons configurados.
-- `GET /api/catalog?type=movie|series&catalog=top|year|imdbRating&genre=...&skip=0` — catálogo Cinemeta.
-- `GET /api/meta?type=movie|series&id=tt...` — detalhes completos (elenco, direção, episódios, trailers).
-- `GET /api/search?q=...` — busca em filmes e séries.
+- `GET /api/catalog?type=movie|series&catalog=top|year|imdbRating&genre=...&skip=0` — catálogo Cinemeta com títulos localizados em pt-BR.
+- `GET /api/meta?type=movie|series&id=tt...` — detalhes completos (elenco, direção, episódios, trailers) com `name` em pt-BR e `nameOriginal`.
+- `GET /api/search?q=...` — busca em filmes e séries; aceita título em português (expande para o original) e devolve os resultados localizados.
+- `POST /api/localize` — corpo `{ "texts": [...] }` (até 200 textos); resposta `{ "translations": [...] }` com os títulos em pt-BR (dicionário + tradutor, cache em `data/titles.json`).
+- `GET /api/collections` — lista das 21 coleções temáticas (nome, descrição, contagem de filmes/séries e capa localizada).
+- `GET /api/collection?id=marvel` — itens da coleção na ordem curada, com metadados completos localizados; `404` para coleção inexistente.
 - `GET /api/stream?type=...&id=...&season=...&episode=...` — fontes Torrentio pontuadas.
 - `GET /api/certification?imdb=tt...` — classificação indicativa via Wikidata.
 - `GET /api/translate?text=...&to=pt-BR` — tradução com cache.
@@ -134,15 +144,17 @@ Se o `config.json` tiver o Torrentio antigo (`https://torrentio.strem.fun/manife
 - `server.js` — servidor HTTP, API, addons Stremio, WebTorrent, ffmpeg, classificação indicativa e limpeza de torrents ociosos.
 - `stream-engine.js` — janela deslizante de peças em memória (sem gravação em disco).
 - `translate.js` — tradução com cache em disco.
+- `titles.js` — dicionário curado de títulos em pt-BR, normalização, índice reverso (busca em português) e localizador com cache em `data/titles.json` e fallback pelo tradutor.
+- `collections.js` — definições das 21 coleções temáticas (ordem curada, capa e descrição).
 - `public/` — interface EmmanFlix (HTML/CSS/JS sem framework, fonte e ícone locais).
-  - `public/js/app.js` — rotas, Home, catálogos, busca e Minha Lista.
+  - `public/js/app.js` — rotas, Home, catálogos, Lançamentos, Coleções, busca e Minha Lista.
   - `public/js/detail.js` — página de detalhes, temporadas/episódios e semelhantes.
   - `public/js/picker.js` — seletor de fontes.
   - `public/js/player.js` — player e controles próprios (com botão “Player nativo” no app).
   - `public/js/travel.js` — planejador “Preparar viagem” (baixar temporada: fontes, estimativa, fila).
   - `public/js/api.js` — cliente da API, armazenamento local, ícones e ponte `window.EmmanNative`.
   - `public/app/` — `EmmanFlix.apk` (APK publicado para download/atualização) e `version.json` (manifesto do auto-update gerado pelo build).
-- `data/` — caches (`translations.json`, `certifications.json`) e logs (`server.out.log`/`server.err.log` quando iniciado em segundo plano).
+- `data/` — caches (`translations.json`, `titles.json`, `certifications.json`) e logs (`server.out.log`/`server.err.log` quando iniciado em segundo plano).
 - `squarecloud.app` — configuração de deploy na Square Cloud (`MAIN=server.js`, `MEMORY=1024`, `SUBDOMAIN=emmanflix`, `AUTORESTART=true`).
 - `android/` — app Android: `MainActivity` (WebView + abas), `TorrentEngine` (libtorrent4j), `LocalStreamServer` (HTTP em `127.0.0.1` com Range), `NativeBridge` (`window.EmmanNative`), `OfflineManager`/`OfflineDownloadService` (downloads em segundo plano), `NativePlayerActivity`/`PlaybackService` (player ExoPlayer 2.17.1 com PiP e áudio em segundo plano) e `UpdateManager`/`UpdateService` (atualização no app com SHA-256); o player web detecta a ponte e passa a usar o torrent do celular automaticamente.
 - `webos/` - app da TV LG: `app/` (app webOS autocontido, ES5, sem CDN), `package-tv.mjs` (empacotador `.ipk` em Node puro com verificação) e `tools/make-icons.ps1` (ícones e splash). Documentação em [`TV-WEBOS.md`](TV-WEBOS.md).
