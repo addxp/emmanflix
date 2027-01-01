@@ -595,14 +595,21 @@ async function streamDirect (req, res, entry, file, ext) {
   }
 }
 
-async function streamWithFfmpeg (req, res, entry, file, mode) {
+async function streamWithFfmpeg (req, res, entry, file, mode, fileIdx) {
   if (!ffmpeg.available) {
     fail(res, 415, 'ffmpeg_missing', 'O navegador não reproduz este formato e o ffmpeg não está disponível.')
     return
   }
+  // MP4/MOV/WebM forçados a transcodificar (ex.: HEVC/AC3 dentro de .mp4) podem
+  // ter o átomo "moov" no fim do arquivo, e o ffmpeg não consegue ler isso por
+  // pipe. Nesses casos ele lê o próprio arquivo pelo endpoint de Range em
+  // 127.0.0.1: busca o moov no fim e depois volta para o começo do mdat.
+  const port = server.address() && server.address().port
+  const useHttpInput = mode === 'transcode' && DIRECT_EXTS.has(extOf(file.name)) && !!port && Number.isInteger(fileIdx)
+  const inputUrl = `http://127.0.0.1:${port}/api/torrent/${entry.infoHash}/stream/${fileIdx}`
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
-    '-i', 'pipe:0',
+    '-i', useHttpInput ? inputUrl : 'pipe:0',
     '-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn'
   ]
   if (mode === 'transcode') {
@@ -616,7 +623,7 @@ async function streamWithFfmpeg (req, res, entry, file, mode) {
     '-f', 'mp4', 'pipe:1'
   )
 
-  const ff = spawn(ffmpeg.path, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  const ff = spawn(ffmpeg.path, args, { stdio: [useHttpInput ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true })
   entry.activeStreams++
   entry.lastAccess = Date.now()
   entry.streamError = null
@@ -625,13 +632,13 @@ async function streamWithFfmpeg (req, res, entry, file, mode) {
   let ffExited = false
   let headersSent = false
 
-  const source = createPieceStream(entry, file, 0, file.length - 1, { priority: 0, aheadBytes: AHEAD_BYTES })
+  const source = useHttpInput ? null : createPieceStream(entry, file, 0, file.length - 1, { priority: 0, aheadBytes: AHEAD_BYTES })
   const cleanup = (kill) => {
     if (finished) return
     finished = true
     entry.activeStreams = Math.max(0, entry.activeStreams - 1)
     entry.lastAccess = Date.now()
-    try { source.destroy(new Error('Stream encerrado')) } catch {}
+    try { source?.destroy(new Error('Stream encerrado')) } catch {}
     try { ff.stdin?.destroy() } catch {}
     if (kill && !ffExited) { try { ff.kill('SIGKILL') } catch {} }
   }
@@ -642,7 +649,7 @@ async function streamWithFfmpeg (req, res, entry, file, mode) {
     cleanup(false)
   })
   ff.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d.toString() })
-  ff.stdin.on('error', () => {})
+  if (ff.stdin) ff.stdin.on('error', () => {})
   ff.on('close', (code) => {
     ffExited = true
     const cleanErr = stderr.trim()
@@ -652,12 +659,14 @@ async function streamWithFfmpeg (req, res, entry, file, mode) {
   res.on('close', () => cleanup(true))
   req.on('aborted', () => cleanup(true))
 
-  source.on('error', (err) => {
-    const message = err?.message || 'Falha ao ler os dados do torrent.'
-    if (!headersSent) entry.streamError = message
-    try { ff.stdin.destroy() } catch {}
-  })
-  source.pipe(ff.stdin)
+  if (source) {
+    source.on('error', (err) => {
+      const message = err?.message || 'Falha ao ler os dados do torrent.'
+      if (!headersSent) entry.streamError = message
+      try { ff.stdin.destroy() } catch {}
+    })
+    source.pipe(ff.stdin)
+  }
 
   try {
     for await (const chunk of ff.stdout) {
@@ -716,7 +725,7 @@ function handleTorrentStream (req, res, infoHash, fileIdx, url) {
     return
   }
   const mode = forceTranscode ? 'transcode' : 'remux'
-  streamWithFfmpeg(req, res, entry, file, mode).catch((err) => {
+  streamWithFfmpeg(req, res, entry, file, mode, fileIdx).catch((err) => {
     if (!res.headersSent) fail(res, 500, 'erro_interno', err.message)
     else try { res.destroy() } catch {}
   })
