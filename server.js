@@ -10,6 +10,7 @@
 import http from 'node:http'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
@@ -24,7 +25,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PUBLIC_DIR = path.join(__dirname, 'public')
 const DATA_DIR = path.join(__dirname, 'data')
 const CONFIG_FILE = path.join(__dirname, 'config.json')
-const VERSION = '1.2.0'
+const VERSION = '1.2.1'
 
 const DEFAULT_CONFIG = {
   port: 3000,
@@ -313,8 +314,26 @@ const DEFAULT_TRACKERS = [
 ]
 
 const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mkv', 'avi', 'mov', 'ts', 'm2ts', 'wmv', 'flv', 'mpg', 'mpeg', 'ogv', '3gp']
-const DIRECT_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv'])
+// MKV entra como "direto" porque o player nativo da TV webOS (e o ExoPlayer no
+// Android) decodifica Matroska; os players de navegador pedem ?mode=remux.
+const DIRECT_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv', 'mkv'])
+// Formatos em que o ffmpeg pode precisar reler o arquivo pelo endpoint de Range
+// (moov no fim do MP4/MOV); MKV tem metadados no início e vai por pipe.
+const HTTP_INPUT_EXTS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv'])
 const SUB_EXTS = new Set(['srt', 'vtt'])
+
+// HLS (MPEG-TS) para a TV: o player nativo do webOS não lida bem com MP4
+// fragmentado em pipe, mas toca HLS nativo. O ffmpeg gera uma playlist ao vivo
+// com janela deslizante em pasta temporária. O avanço do ffmpeg é limitado por
+// backpressure na entrada (só produz alguns segmentos além do segmento que o
+// player pediu), então o disco fica limitado e pausar o vídeo não perde o ponto.
+const HLS_TIME = 2
+const HLS_LIST_SIZE = 8
+const HLS_AHEAD_SEGMENTS = 3
+const HLS_START_TIMEOUT_MS = 45000
+const HLS_IDLE_MS = 120 * 1000
+const HLS_PAUSED_IDLE_MS = 20 * 60 * 1000
+const HLS_KEEP_MS = 3 * 60 * 1000
 
 const MIME = {
   mp4: 'video/mp4',
@@ -393,6 +412,7 @@ function statusPayload (entry) {
     ready: false,
     error: entry.error || null,
     streamError: entry.streamError || null,
+    streamFinished: Boolean(entry.streamFinished),
     ffmpeg: { available: ffmpeg.available }
   }
   if (!torrent) return base
@@ -423,6 +443,7 @@ function statusPayload (entry) {
     ready: true,
     error: entry.error || null,
     streamError: entry.streamError || null,
+    streamFinished: Boolean(entry.streamFinished),
     name: torrent.name,
     infoHash: torrent.infoHash,
     length: torrent.length,
@@ -477,7 +498,9 @@ function ensureTorrent (body) {
     addedAt: Date.now(),
     error: null,
     streamError: null,
+    streamFinished: false,
     name: dn || null,
+    hlsSessions: new Map(), // token -> sessão HLS (ffmpeg + segmentos temporários)
     cleaned: false,
     _evictScheduled: false
   }
@@ -508,6 +531,9 @@ function destroyEntry (entry) {
   if (entry.cleaned) return
   entry.cleaned = true
   if (torrents.get(entry.infoHash) === entry) torrents.delete(entry.infoHash)
+  if (entry.hlsSessions && entry.hlsSessions.size) {
+    for (const session of [...entry.hlsSessions.values()]) endHlsSession(entry, session)
+  }
   for (const reader of [...entry.streams]) {
     try { reader.cancelWait?.() } catch {}
   }
@@ -596,6 +622,7 @@ async function streamDirect (req, res, entry, file, ext) {
   }
 
   entry.streamError = null
+  entry.streamFinished = false
   const stream = createPieceStream(entry, file, range.start, range.end, { priority: 0, aheadBytes: AHEAD_BYTES })
   const onClose = () => { try { stream.destroy(new Error('Cliente desconectou')) } catch {} }
   res.on('close', onClose)
@@ -610,15 +637,19 @@ async function streamDirect (req, res, entry, file, ext) {
       const ok = await writeChunk(res, chunk)
       if (!ok) break
     }
-    if (started && !res.writableEnded) res.end()
+    if (started && !res.writableEnded) {
+      if (range.end >= size - 1) entry.streamFinished = true
+      res.end()
+    }
     if (!started && !res.destroyed && !res.headersSent) {
       entry.streamError = 'Nenhum dado foi recebido dos peers.'
       fail(res, 502, 'stream_vazio', entry.streamError)
     }
   } catch (err) {
     const message = err?.message || 'Falha ao baixar os dados do torrent.'
+    const clientGone = message === 'Cliente desconectou'
+    if (!clientGone) entry.streamError = message
     if (!started && !res.headersSent && !res.destroyed) {
-      entry.streamError = message
       fail(res, 502, 'stream_falhou', message)
     } else if (!res.destroyed) res.destroy()
   } finally {
@@ -638,7 +669,7 @@ async function streamWithFfmpeg (req, res, entry, file, mode, fileIdx) {
   // pipe. Nesses casos ele lê o próprio arquivo pelo endpoint de Range em
   // 127.0.0.1: busca o moov no fim e depois volta para o começo do mdat.
   const port = server.address() && server.address().port
-  const useHttpInput = mode === 'transcode' && DIRECT_EXTS.has(extOf(file.name)) && !!port && Number.isInteger(fileIdx)
+  const useHttpInput = mode === 'transcode' && HTTP_INPUT_EXTS.has(extOf(file.name)) && !!port && Number.isInteger(fileIdx)
   const inputUrl = `http://127.0.0.1:${port}/api/torrent/${entry.infoHash}/stream/${fileIdx}`
   const args = [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
@@ -660,10 +691,16 @@ async function streamWithFfmpeg (req, res, entry, file, mode, fileIdx) {
   entry.activeStreams++
   entry.lastAccess = Date.now()
   entry.streamError = null
+  entry.streamFinished = false
   let finished = false
   let stderr = ''
   let ffExited = false
   let headersSent = false
+  let sourceError = null
+  let clientGone = false
+  let ffExit = null
+  let resolveFfClosed
+  const ffClosed = new Promise((resolve) => { resolveFfClosed = resolve })
 
   const source = useHttpInput ? null : createPieceStream(entry, file, 0, file.length - 1, { priority: 0, aheadBytes: AHEAD_BYTES })
   const cleanup = (kill) => {
@@ -679,23 +716,32 @@ async function streamWithFfmpeg (req, res, entry, file, mode, fileIdx) {
   ff.on('error', (err) => {
     stderr += `\n[spawn] ${err.message}`
     entry.streamError = `Não foi possível iniciar o ffmpeg: ${err.message}`
+    ffExit = { code: -1, signal: null }
+    resolveFfClosed(ffExit)
     cleanup(false)
   })
   ff.stderr.on('data', (d) => { if (stderr.length < 4000) stderr += d.toString() })
   if (ff.stdin) ff.stdin.on('error', () => {})
-  ff.on('close', (code) => {
+  ff.on('close', (code, signal) => {
     ffExited = true
+    ffExit = { code, signal }
     const cleanErr = stderr.trim()
     if (code && code !== 0 && cleanErr && cleanErr.length < 500) console.warn(`[ffmpeg] ${entry.infoHash} (${mode}) saiu com ${code}: ${cleanErr}`)
     cleanup(false)
+    resolveFfClosed(ffExit)
   })
-  res.on('close', () => cleanup(true))
-  req.on('aborted', () => cleanup(true))
+  res.on('close', () => {
+    if (!res.writableEnded) clientGone = true
+    cleanup(true)
+  })
+  req.on('aborted', () => { clientGone = true; cleanup(true) })
 
   if (source) {
     source.on('error', (err) => {
       const message = err?.message || 'Falha ao ler os dados do torrent.'
-      if (!headersSent) entry.streamError = message
+      if (message === 'Stream encerrado') return
+      sourceError = err
+      entry.streamError = message
       try { ff.stdin.destroy() } catch {}
     })
     source.pipe(ff.stdin)
@@ -717,12 +763,27 @@ async function streamWithFfmpeg (req, res, entry, file, mode, fileIdx) {
       if (!ok) break
     }
     if (headersSent) {
-      if (!res.writableEnded) res.end()
+      const exit = await Promise.race([
+        ffClosed,
+        new Promise((resolve) => { const t = setTimeout(() => resolve(ffExit), 3000); if (t.unref) t.unref() })
+      ])
+      if (clientGone) return
+      const failedMid = Boolean(sourceError) || (exit && typeof exit.code === 'number' && exit.code !== 0)
+      if (failedMid) {
+        if (!entry.streamError) {
+          const detail = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0]
+          entry.streamError = detail || 'A conversão foi interrompida antes do fim.'
+        }
+        if (!res.destroyed) res.destroy()
+      } else {
+        entry.streamFinished = true
+        if (!res.writableEnded) res.end()
+      }
     } else if (!res.destroyed && !res.headersSent) {
       const detail = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0] || 'o ffmpeg não produziu saída'
       const message = `Não foi possível converter este arquivo (${mode}): ${detail}`
       if (!entry.streamError) entry.streamError = message
-      fail(res, 502, 'ffmpeg_falhou', message)
+      fail(res, 502, 'ffmpeg_falhou', entry.streamError)
     }
   } catch (err) {
     if (!headersSent && !res.headersSent && !res.destroyed) {
@@ -746,23 +807,437 @@ function handleTorrentStream (req, res, infoHash, fileIdx, url) {
   const file = torrent.files[fileIdx]
   if (!file) { fail(res, 404, 'arquivo_nao_encontrado'); return }
   const ext = extOf(file.name)
-  // ?mode=transcode precisa valer também para MP4/WebM etc. (ex.: codec/áudio
-  // que o player não decodifica). Sem o parâmetro, arquivos diretos continuam
-  // sendo servidos como estão.
-  const forceTranscode = url.searchParams.get('mode') === 'transcode'
-  if (DIRECT_EXTS.has(ext) && !forceTranscode) {
+  // ?mode=remux / ?mode=transcode forçam a conversão pelo ffmpeg mesmo em
+  // formatos diretos (ex.: site pedindo remux de MKV, ou transcode de MP4 com
+  // codec/áudio que o player não decodifica). Sem o parâmetro, formatos
+  // diretos (inclusive MKV, para o player nativo da TV/ExoPlayer) vão como estão.
+  const requested = url.searchParams.get('mode')
+  if (requested !== 'transcode' && requested !== 'remux' && DIRECT_EXTS.has(ext)) {
     streamDirect(req, res, entry, file, ext).catch((err) => {
       if (!res.headersSent) fail(res, 500, 'erro_interno', err.message)
       else try { res.destroy() } catch {}
     })
     return
   }
-  const mode = forceTranscode ? 'transcode' : 'remux'
+  const mode = requested === 'transcode' ? 'transcode' : 'remux'
   streamWithFfmpeg(req, res, entry, file, mode, fileIdx).catch((err) => {
     if (!res.headersSent) fail(res, 500, 'erro_interno', err.message)
     else try { res.destroy() } catch {}
   })
 }
+
+// ---------------------------------------------------------------------------
+// HLS (MPEG-TS) para o player da TV webOS
+// ---------------------------------------------------------------------------
+
+function hlsSessionKey (infoHash, fileIdx, token) {
+  return `${infoHash}:${fileIdx}:${token}`
+}
+
+function hlsTokenValid (token) {
+  return typeof token === 'string' && /^[A-Za-z0-9_-]{6,48}$/.test(token)
+}
+
+function hlsModeOf (value) {
+  return value === 'transcode' ? 'transcode' : 'remux'
+}
+
+function hlsErrorDetail (session) {
+  const lines = String(session.stderr || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const last = lines.slice(-1)[0] || ''
+  return last.length > 220 ? last.slice(0, 217) + '…' : last
+}
+
+function wakeHlsGate (session) {
+  if (!session || !session.gateWaiters || !session.gateWaiters.length) return
+  const waiters = session.gateWaiters
+  session.gateWaiters = []
+  for (const wake of waiters) { try { wake() } catch {} }
+}
+
+function hlsCanProduce (session) {
+  // Antes do primeiro pedido do player, deixa produzir 2 segmentos para a
+  // playlist inicial; depois mantém no máximo HLS_AHEAD_SEGMENTS à frente.
+  const allowed = session.latestRequested < 0 ? 1 : session.latestRequested + HLS_AHEAD_SEGMENTS
+  return session.latestProduced < allowed
+}
+
+function waitHlsGate (session) {
+  if (hlsCanProduce(session) || session.cleaned || session.error) return Promise.resolve()
+  return new Promise((resolve) => {
+    let done = false
+    let timer = null
+    const finish = () => {
+      if (done) return
+      done = true
+      if (timer) clearTimeout(timer)
+      resolve()
+    }
+    timer = setTimeout(finish, 500)
+    if (timer.unref) timer.unref()
+    session.gateWaiters.push(finish)
+  })
+}
+
+function refreshHlsProduced (session) {
+  let content = ''
+  try { content = fs.readFileSync(session.playlistPath, 'utf8') } catch { return }
+  const re = /seg(\d+)\.ts/g
+  let match
+  let max = session.latestProduced
+  while ((match = re.exec(content))) {
+    const num = parseInt(match[1], 10)
+    if (num > max) max = num
+  }
+  if (max > session.latestProduced) {
+    session.latestProduced = max
+    if (hlsCanProduce(session)) wakeHlsGate(session)
+  }
+}
+
+function endHlsSession (entry, session) {
+  if (!session || session.cleaned) return
+  session.cleaned = true
+  if (session.cleanupTimer) { clearTimeout(session.cleanupTimer); session.cleanupTimer = null }
+  if (session.gateTimer) { clearInterval(session.gateTimer); session.gateTimer = null }
+  wakeHlsGate(session)
+  try { session.source?.destroy(new Error('Stream encerrado')) } catch {}
+  try { session.ff?.stdin?.destroy() } catch {}
+  if (!session.ffExited) { try { session.ff?.kill('SIGKILL') } catch {} }
+  if (entry.hlsSessions) {
+    for (const [key, value] of entry.hlsSessions) {
+      if (value === session) entry.hlsSessions.delete(key)
+    }
+  }
+  if (session.activeCounted) {
+    session.activeCounted = false
+    entry.activeStreams = Math.max(0, entry.activeStreams - 1)
+  }
+  entry.lastAccess = Date.now()
+  if (session.dir) fsp.rm(session.dir, { recursive: true, force: true }).catch(() => {})
+}
+
+function failHlsSession (entry, session, message) {
+  if (!session || session.cleaned || session.error) return
+  session.error = message || 'Falha na conversão do vídeo.'
+  session.failedAt = Date.now()
+  if (!entry.streamError) entry.streamError = session.error
+  if (session.gateTimer) { clearInterval(session.gateTimer); session.gateTimer = null }
+  wakeHlsGate(session)
+  try { session.source?.destroy(new Error('Stream encerrado')) } catch {}
+  try { session.ff?.stdin?.destroy() } catch {}
+  if (!session.ffExited) { try { session.ff?.kill('SIGKILL') } catch {} }
+  // Mantém a sessão curta para o player/status receber o erro antes de apagar.
+  if (!session.cleanupTimer) {
+    session.cleanupTimer = setTimeout(() => endHlsSession(entry, session), 15000)
+    if (session.cleanupTimer.unref) session.cleanupTimer.unref()
+  }
+}
+
+function waitForHlsPlaylist (session, timeoutMs) {
+  const start = Date.now()
+  return new Promise((resolve) => {
+    const check = async () => {
+      if (session.cleaned) { resolve({ error: session.error || 'A conversão foi encerrada.' }); return }
+      if (session.error) { resolve({ error: session.error }); return }
+      let content = ''
+      try { content = await fsp.readFile(session.playlistPath, 'utf8') } catch { content = '' }
+      if (content && /#EXTINF:/.test(content) && /\.ts\b/.test(content)) { resolve({ content }); return }
+      if (session.finished) { resolve({ error: 'O ffmpeg terminou sem gerar segmentos de vídeo.' }); return }
+      if (session.ffExited) {
+        resolve({ error: hlsErrorDetail(session) || 'O ffmpeg não conseguiu converter este arquivo.' })
+        return
+      }
+      if (Date.now() - start >= timeoutMs) { resolve({ timeout: true }); return }
+      setTimeout(check, 150)
+    }
+    check()
+  })
+}
+
+function hlsPlaylistBody (session, content) {
+  const query = `?mode=${encodeURIComponent(session.mode)}&t=${encodeURIComponent(session.token)}`
+  const lines = String(content || '').split(/\r?\n/)
+  const out = []
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed && !trimmed.startsWith('#') && /\.ts(?:$|\?)/.test(trimmed)) out.push(trimmed.split('?')[0] + query)
+    else out.push(line)
+  }
+  return out.join('\n').replace(/\n*$/, '\n')
+}
+
+async function startHlsSession (entry, fileIdx, token, mode) {
+  if (!entry.hlsSessions) entry.hlsSessions = new Map()
+  const key = hlsSessionKey(entry.infoHash, fileIdx, token)
+  const existing = entry.hlsSessions.get(key)
+  if (existing) { existing.lastAccess = Date.now(); return existing }
+
+  // Nova sessão para o mesmo arquivo substitui a anterior (troca de modo ou
+  // nova tentativa do player).
+  for (const other of [...entry.hlsSessions.values()]) {
+    if (other.fileIdx === fileIdx) endHlsSession(entry, other)
+  }
+
+  const torrent = entry.torrent
+  if (!torrent || !torrent.ready || !torrent.files?.length) throw new Error('Os metadados do torrent ainda não chegaram.')
+  const file = torrent.files[fileIdx]
+  if (!file) throw new Error('Arquivo não encontrado no torrent.')
+
+  let dir
+  try {
+    dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'emmanflix-hls-'))
+  } catch (err) {
+    throw new Error(`Não foi possível criar a pasta temporária da conversão: ${err.message}`)
+  }
+
+  const port = server.address() && server.address().port
+  const useHttpInput = mode === 'transcode' && HTTP_INPUT_EXTS.has(extOf(file.name)) && !!port && Number.isInteger(fileIdx)
+  const inputUrl = `http://127.0.0.1:${port}/api/torrent/${entry.infoHash}/stream/${fileIdx}`
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin']
+  // Na transcodificação o encoder pode consumir a entrada mais rápido do que
+  // codifica e encher a fila interna do ffmpeg; -re limita a leitura ao tempo
+  // real e, junto com o portão de segmentos, evita avançar muito além do que
+  // o player pediu. No remux o ffmpeg praticamente não enfileira, então a
+  // leitura fica solta para o primeiro segmento sair o quanto antes.
+  if (mode === 'transcode') args.push('-re')
+  args.push(
+    '-i', useHttpInput ? inputUrl : 'pipe:0',
+    '-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn'
+  )
+  if (mode === 'transcode') {
+    args.push(
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+      '-profile:v', 'high', '-level', '4.1',
+      '-force_key_frames', `expr:gte(t,n_forced*${HLS_TIME})`, '-sc_threshold', '0'
+    )
+  } else {
+    args.push('-c:v', 'copy')
+  }
+  args.push(
+    '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000',
+    '-max_muxing_queue_size', '1024',
+    '-f', 'hls',
+    '-hls_time', String(HLS_TIME),
+    '-hls_list_size', String(HLS_LIST_SIZE),
+    '-hls_flags', 'delete_segments+temp_file',
+    '-hls_segment_filename', path.join(dir, 'seg%05d.ts'),
+    path.join(dir, 'index.m3u8')
+  )
+
+  entry.lastAccess = Date.now()
+  entry.streamError = null
+  entry.streamFinished = false
+
+  const session = {
+    key, token, fileIdx, mode, file,
+    dir, playlistPath: path.join(dir, 'index.m3u8'),
+    ff: null, source: null, stderr: '',
+    error: null, finished: false, ffExited: false, paused: false,
+    cleaned: false, activeCounted: false,
+    latestProduced: -1, latestRequested: -1, gateWaiters: [], gateTimer: null,
+    startedAt: Date.now(), lastAccess: Date.now(), cleanupTimer: null
+  }
+  entry.hlsSessions.set(key, session)
+
+  let ff
+  try {
+    ff = spawn(ffmpeg.path, args, { stdio: [useHttpInput ? 'ignore' : 'pipe', 'ignore', 'pipe'], windowsHide: true })
+  } catch (err) {
+    entry.hlsSessions.delete(key)
+    fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+    throw new Error(`Não foi possível iniciar o ffmpeg: ${err.message}`)
+  }
+  session.ff = ff
+  entry.activeStreams++
+  session.activeCounted = true
+
+  ff.stderr.on('data', (d) => { if (session.stderr.length < 4000) session.stderr += d.toString() })
+  if (ff.stdin) ff.stdin.on('error', () => {})
+  ff.on('error', (err) => {
+    session.ffExited = true
+    failHlsSession(entry, session, `Não foi possível iniciar o ffmpeg: ${err.message}`)
+  })
+  ff.on('close', (code) => {
+    session.ffExited = true
+    if (session.gateTimer) { clearInterval(session.gateTimer); session.gateTimer = null }
+    wakeHlsGate(session)
+    if (session.cleaned || session.error) return
+    if (code === 0) {
+      session.finished = true
+      entry.streamFinished = true
+      session.cleanupTimer = setTimeout(() => endHlsSession(entry, session), HLS_KEEP_MS)
+      if (session.cleanupTimer.unref) session.cleanupTimer.unref()
+      return
+    }
+    const detail = hlsErrorDetail(session)
+    const label = mode === 'transcode' ? 'transcodificação' : 'remux'
+    const message = detail
+      ? `Não foi possível converter este arquivo (${label}): ${detail}`
+      : `O ffmpeg encerrou a conversão (${label}) com erro.`
+    failHlsSession(entry, session, message)
+  })
+
+  // Atualiza o número do último segmento produzido (para o portão de avanço).
+  session.gateTimer = setInterval(() => { refreshHlsProduced(session) }, 120)
+  if (session.gateTimer.unref) session.gateTimer.unref()
+
+  if (!useHttpInput) {
+    const source = createPieceStream(entry, file, 0, file.length - 1, { priority: 0, aheadBytes: AHEAD_BYTES })
+    session.source = source
+    source.on('error', (err) => {
+      const message = err?.message || 'Falha ao ler os dados do torrent.'
+      if (message === 'Stream encerrado' || message === 'Leitura cancelada') return
+      failHlsSession(entry, session, message)
+    })
+    ;(async () => {
+      try {
+        for await (const chunk of source) {
+          if (session.cleaned || session.error) break
+          // Relê a playlist a cada bloco para o portão não deixar o ffmpeg
+          // passar de HLS_AHEAD_SEGMENTS à frente (remux é rápido demais para
+          // depender só do temporizador).
+          refreshHlsProduced(session)
+          while (!session.cleaned && !session.error && !hlsCanProduce(session)) await waitHlsGate(session)
+          if (session.cleaned || session.error || ff.stdin.destroyed) break
+          if (!ff.stdin.write(chunk)) {
+            await new Promise((resolve) => {
+              const finish = () => {
+                ff.stdin.removeListener('drain', finish)
+                ff.stdin.removeListener('close', finish)
+                ff.stdin.removeListener('error', finish)
+                resolve()
+              }
+              ff.stdin.once('drain', finish)
+              ff.stdin.once('close', finish)
+              ff.stdin.once('error', finish)
+            })
+          }
+        }
+        if (!session.cleaned && !session.error && !ff.stdin.destroyed) {
+          try { ff.stdin.end() } catch {}
+        }
+      } catch (err) {
+        const message = err?.message || 'Falha ao ler os dados do torrent.'
+        if (message !== 'Stream encerrado' && message !== 'Leitura cancelada') failHlsSession(entry, session, message)
+      }
+    })()
+  }
+
+  return session
+}
+
+async function handleHlsRequest (req, res, entry, fileIdx, name, url) {
+  const method = req.method || 'GET'
+  if (!entry || !entry.torrent) { fail(res, 404, 'torrent_nao_encontrado', 'Este torrent não está mais ativo.'); return }
+  const token = url.searchParams.get('t') || ''
+  if (!hlsTokenValid(token)) { fail(res, 400, 'token_invalido'); return }
+  const key = hlsSessionKey(entry.infoHash, fileIdx, token)
+  const lookup = () => {
+    if (!entry.hlsSessions) return null
+    const direct = entry.hlsSessions.get(key)
+    if (direct) return direct
+    for (const session of entry.hlsSessions.values()) {
+      if (session.fileIdx === fileIdx && session.token === token) return session
+    }
+    return null
+  }
+
+  if (name === 'control') {
+    if (method !== 'POST') { fail(res, 405, 'metodo_nao_permitido'); return }
+    let body = {}
+    try { body = await readJson(req, 16 * 1024) } catch { body = {} }
+    const session = lookup()
+    if (!session) { fail(res, 404, 'sessao_hls_nao_encontrada'); return }
+    session.lastAccess = Date.now()
+    entry.lastAccess = Date.now()
+    const action = String(body.action || '')
+    if (action === 'pause' || action === 'resume') {
+      // O portão de avanço já segura o ffmpeg logo após os segmentos pedidos;
+      // aqui só marcamos pausa/retomada para o timeout de sessão ociosa.
+      session.paused = action === 'pause'
+    }
+    json(res, 200, { ok: true, state: session.finished ? 'finished' : session.error ? 'error' : session.paused ? 'paused' : 'running' })
+    return
+  }
+
+  if (method !== 'GET' && method !== 'HEAD') { fail(res, 405, 'metodo_nao_permitido'); return }
+
+  if (name === 'index.m3u8') {
+    if (!entry.torrent.ready) { fail(res, 409, 'metadados_indisponiveis', 'Os metadados do torrent ainda não chegaram.'); return }
+    let session
+    try {
+      session = await startHlsSession(entry, fileIdx, token, hlsModeOf(url.searchParams.get('mode')))
+    } catch (err) {
+      fail(res, 502, 'hls_falhou', err.message)
+      return
+    }
+    session.lastAccess = Date.now()
+    entry.lastAccess = Date.now()
+    const result = await waitForHlsPlaylist(session, HLS_START_TIMEOUT_MS)
+    if (result.error) {
+      if (!entry.streamError) entry.streamError = result.error
+      if (!res.headersSent) fail(res, 502, 'hls_falhou', result.error)
+      return
+    }
+    if (result.timeout) {
+      if (!res.headersSent) fail(res, 504, 'hls_demorou', 'A conversão demorou para gerar os primeiros trechos. Tente novamente ou escolha outra fonte.')
+      return
+    }
+    const buf = Buffer.from(hlsPlaylistBody(session, result.content), 'utf8')
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+      'Content-Length': buf.length,
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      'X-Content-Type-Options': 'nosniff'
+    })
+    if (method === 'HEAD') res.end(); else res.end(buf)
+    return
+  }
+
+  if (/^seg\d+\.ts$/.test(name)) {
+    const session = lookup()
+    if (!session) { fail(res, 404, 'sessao_hls_nao_encontrada'); return }
+    session.lastAccess = Date.now()
+    entry.lastAccess = Date.now()
+    const segNum = parseInt(name.slice(3), 10)
+    if (Number.isFinite(segNum) && segNum > session.latestRequested) {
+      session.latestRequested = segNum
+      refreshHlsProduced(session)
+      if (hlsCanProduce(session)) wakeHlsGate(session)
+    }
+    const filePath = path.join(session.dir, name)
+    let stat
+    try { stat = await fsp.stat(filePath) } catch { fail(res, 404, 'segmento_nao_encontrado'); return }
+    if (!stat.isFile()) { fail(res, 404, 'segmento_nao_encontrado'); return }
+    res.writeHead(200, {
+      'Content-Type': 'video/mp2t',
+      'Content-Length': stat.size,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff'
+    })
+    if (method === 'HEAD') { res.end(); return }
+    const stream = fs.createReadStream(filePath)
+    stream.on('error', () => { try { res.destroy() } catch {} })
+    stream.pipe(res)
+    return
+  }
+
+  fail(res, 404, 'rota_nao_encontrada')
+}
+
+// Sessões HLS abandonadas (player fechou sem avisar, pausa longa etc.).
+setInterval(() => {
+  const now = Date.now()
+  for (const entry of torrents.values()) {
+    if (!entry.hlsSessions || !entry.hlsSessions.size) continue
+    for (const session of [...entry.hlsSessions.values()]) {
+      if (session.finished || session.error) continue
+      const limit = session.paused ? HLS_PAUSED_IDLE_MS : HLS_IDLE_MS
+      if (now - session.lastAccess > limit) endHlsSession(entry, session)
+    }
+  }
+}, 60 * 1000).unref()
 
 // Lê um arquivo pequeno do torrent (legendas) com prioridade baixa, sem competir com o vídeo.
 async function readSmallFile (entry, file, maxBytes, timeoutMs = 45000) {
@@ -1102,6 +1577,18 @@ async function handleApi (req, res, url) {
     const result = ensureTorrent(body)
     if (result.error) { fail(res, 400, 'parametros_invalidos', result.error); return }
     json(res, 200, statusPayload(result.entry))
+    return
+  }
+
+  // /api/torrent/:hash/hls/:idx/index.m3u8 | segNNNNN.ts | control (player da TV)
+  const hlsMatch = /^\/api\/torrent\/([a-f0-9]{40})\/hls\/(\d+)\/(index\.m3u8|seg\d+\.ts|control)$/.exec(pathname)
+  if (hlsMatch) {
+    const infoHash = hlsMatch[1]
+    const fileIdx = parseInt(hlsMatch[2], 10)
+    const entry = torrents.get(infoHash)
+    if (!entry) { fail(res, 404, 'torrent_nao_encontrado', 'Este torrent não está mais ativo. Escolha a fonte novamente.'); return }
+    entry.lastAccess = Date.now()
+    await handleHlsRequest(req, res, entry, fileIdx, hlsMatch[3], url)
     return
   }
 

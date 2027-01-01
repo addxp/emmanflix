@@ -1,6 +1,6 @@
 # EmmanFlix TV — aplicativo para TVs LG webOS
 
-App próprio para TV (pacote `com.emmanflix.tv`, versão `1.0.1`), instalado como `.ipk` via modo desenvolvedor da LG. Interface 100% local (sem CDN, sem o site moderno embutido): telas de Início, Filmes, Séries, Pesquisa com teclado virtual, Minha Lista, Detalhes com temporadas/episódios, Ajustes e player em tela cheia com navegação espacial pelo controle remoto.
+App próprio para TV (pacote `com.emmanflix.tv`, versão `1.0.2`), instalado como `.ipk` via modo desenvolvedor da LG. Interface 100% local (sem CDN, sem o site moderno embutido): telas de Início, Filmes, Séries, Pesquisa com teclado virtual, Minha Lista, Detalhes com temporadas/episódios, Ajustes e player em tela cheia com navegação espacial pelo controle remoto.
 
 ## Arquivo pronto
 
@@ -8,8 +8,8 @@ App próprio para TV (pacote `com.emmanflix.tv`, versão `1.0.1`), instalado com
 | --- | --- |
 | Área de Trabalho | `C:\Users\emmanuel\Desktop\EmmanFlix-TV.ipk` |
 | Raiz do projeto (cópia) | `C:\Users\emmanuel\cinelivre\EmmanFlix-TV.ipk` |
-| Nome original do pacote | `C:\Users\emmanuel\cinelivre\com.emmanflix.tv_1.0.1_all.ipk` |
-| Saída do empacotador | `C:\Users\emmanuel\cinelivre\webos\build\com.emmanflix.tv_1.0.1_all.ipk` |
+| Nome original do pacote | `C:\Users\emmanuel\cinelivre\com.emmanflix.tv_1.0.2_all.ipk` |
+| Saída do empacotador | `C:\Users\emmanuel\cinelivre\webos\build\com.emmanflix.tv_1.0.2_all.ipk` |
 
 O `.ipk` tem cerca de 660 KB (fontes e imagens incluídas), arquitetura `all` (serve para qualquer TV LG webOS 3.0 ou mais nova) e não depende de nenhum outro arquivo além do servidor EmmanFlix acessível pela internet.
 
@@ -98,7 +98,7 @@ Com a CLI instalada, `ares-install --device tv "EmmanFlix-TV.ipk"` também funci
 | Player | **▲** | Cicla as legendas (Português → outras → desligada) |
 | Player | **▼** | Vai para o próximo episódio (séries) |
 | Player | **Voltar** | Fecha o player (salva o progresso e remove o torrent do servidor) |
-| Player com aviso/erro | Setas + OK | Navega e aciona os botões do aviso (ex.: Tentar transcodificar, Escolher outra fonte) |
+| Player com aviso/erro | Setas + OK | Navega e aciona os botões do aviso (ex.: Tentar via HLS (remux), Forçar transcodificação, Escolher outra fonte) |
 | Player no fim do episódio | OK / ◀▶ | **Assistir agora** ou **Cancelar**; sem ação, o próximo episódio começa em 6 s |
 
 O ponteiro do Magic Remote (mouse) também funciona: o elemento sob o cursor recebe o foco e o clique ativa.
@@ -107,20 +107,23 @@ O ponteiro do Magic Remote (mouse) também funciona: o elemento sob o cursor rec
 
 - **App autocontido** em `webos/app/` (`index.html`, `css/tv.css`, `js/*.js`, fontes Manrope e Barlow Condensed em `fonts/`, ícones e splash em PNG). JavaScript em ES5 (sem `let/const`, arrow functions, template literals, `async`, `fetch`, `?.`/`??` nem `class`) e CSS sem variáveis, grid, `gap`, `inset`, `aspect-ratio`, `clamp()` ou `position: sticky` — compatível com webOS 3.x (Chromium 38) até as versões atuais.
 - **Navegação espacial própria** (`js/nav.js`): foco por classe `.focused`, geometria `getBoundingClientRect()`, pilha de camadas (app → overlays → teclado → player), rolagem suave e teclas 37/38/39/40 (setas), 13 (OK), 461 (Voltar), 27 (Esc).
-- **Comunicação por XHR + CORS** com o servidor EmmanFlix (`/api/manifests`, `/api/catalog`, `/api/meta`, `/api/search`, `/api/stream`, `/api/certification`, `/api/translate`, `/api/torrent` e `/api/torrent/:hash/stream/:idx`). O `server.js` desta entrega responde `Access-Control-Allow-Origin: *` em `/api/*` e trata `OPTIONS` com `204`, então o app pode rodar em qualquer origem (na TV o app é servido de um esquema local, por isso o CORS é obrigatório).
-- **Torrents e ffmpeg rodam no servidor**, não na TV: o app envia `POST /api/torrent` com `infoHash`, `fileIdx` e trackers, consulta `GET /api/torrent/:hash` a cada 1,2 s (até os metadados chegarem) e depois a cada 3 s, e toca `GET /api/torrent/:hash/stream/:idx`:
-  - `.mp4/.m4v/.webm/.mov/.ogv` → **modo direto** (o servidor entrega o arquivo com suporte a `Range`);
-  - outros formatos (`.mkv`, `.avi`, `.ts`…) → **remux** ao vivo pelo ffmpeg (`?mode=remux`, H.264/AAC em MP4 fragmentado);
-  - botão **Tentar transcodificar** (quando o modo direto falha, ex.: HEVC/áudio incompatível) ou **Forçar transcodificação** (quando o remux falha) → `?mode=transcode`, que agora vale também para arquivos MP4/WebM (o servidor converte para H.264/AAC em vez de entregar o arquivo original). Nesse caso o ffmpeg lê o arquivo pelo endpoint de Range do próprio servidor em `127.0.0.1`, então MP4 com o átomo `moov` no fim (sem faststart) também converte — por pipe isso falharia.
+- **Comunicação por XHR + CORS** com o servidor EmmanFlix (`/api/manifests`, `/api/catalog`, `/api/meta`, `/api/search`, `/api/stream`, `/api/certification`, `/api/translate`, `/api/torrent`, `/api/torrent/:hash/stream/:idx` e `/api/torrent/:hash/hls/:idx/...`). O `server.js` desta entrega responde `Access-Control-Allow-Origin: *` em `/api/*` e trata `OPTIONS` com `204`, então o app pode rodar em qualquer origem (na TV o app é servido de um esquema local, por isso o CORS é obrigatório).
+- **Torrents e ffmpeg rodam no servidor**, não na TV: o app envia `POST /api/torrent` com `infoHash`, `fileIdx` e trackers, consulta `GET /api/torrent/:hash` a cada 1,2 s (até os metadados chegarem) e depois a cada 3 s, e reproduz de duas formas:
+  - **Modo direto** (`GET /api/torrent/:hash/stream/:idx`, com `Range`/`Content-Length`): `.mp4/.m4v/.webm/.mov/.ogv` e também **`.mkv`** — o pipeline nativo do webOS decodifica Matroska (H.264/HEVC/AAC/AC3) diretamente, sem conversão no servidor, com seek por Range.
+  - **HLS nativo da TV** (`GET /api/torrent/:hash/hls/:idx/index.m3u8?mode=remux|transcode&t=<token>`): para formatos que o direto não abre (`.avi`, `.ts`, `.wmv`…) e como fallback automático quando o direto falha. O servidor gera segmentos MPEG-TS (`segNNNNN.ts`, ~2 s) com o ffmpeg: `mode=remux` copia o vídeo (`-c:v copy`) e converte o áudio para AAC; `mode=transcode` converte tudo para H.264/AAC com keyframes a cada 2 s. A playlist é uma janela deslizante (`hls_list_size 8`, `delete_segments`) e o avanço do ffmpeg é limitado por backpressure + um portão de segmentos (no máximo 3 à frente do último segmento pedido pelo player), então a pasta temporária e o buffer ficam pequenos mesmo em filmes longos. Pausar não perde o ponto: o ffmpeg fica retido pelo portão.
+  - O antigo MP4 fragmentado por pipe (`?mode=remux`/`?mode=transcode` na rota `/stream`) continua existindo para **navegadores e Android WebView**, que o pedem explicitamente; o player da TV não usa mais esse formato porque o webOS travava após alguns segundos.
+  - Botões: no erro do direto, **Tentar via HLS (remux)** e **Forçar transcodificação (H.264)**; no erro do HLS remux, **Forçar transcodificação (H.264)**. O fallback direto → HLS remux também é automático e acontece uma única vez por fonte.
+- **Fim do vídeo validado (importante para MKV):** o evento `ended` do `<video>` não é mais aceito sozinho. No modo direto ele só conclui quando a posição está perto da duração real **e** o servidor confirma `streamFinished` (o `Range` chegou ao EOF do arquivo); no HLS só quando o servidor confirma que o ffmpeg terminou o arquivo sem erro (playlist com `EXT-X-ENDLIST`). Um `ended` prematuro — o sintoma de “carrega segundos e diz que o filme/episódio terminou” — não marca nada como concluído: no direto tenta HLS automaticamente; no HLS mostra a tela **“Reprodução interrompida”** com nova tentativa/transcode/outra fonte.
 - **Legendas:** o app lista os `.srt/.vtt` do torrent, ordena por prioridade (pt-BR, pt, en…), baixa só a faixa escolhida via XHR (`/api/torrent/:hash/subs/:idx.vtt`), injeta `line:80%` para não cobrir a barra de controles e cria um `<track>` com `Blob URL`. A primeira faixa é ligada automaticamente se for `pt`/`pt-BR`.
-- **Progresso:** salvo a cada 5 s, ao pausar, ao fechar o player e ao terminar, nas chaves `movie:tt...`, `series:tt...:T:E` de `cl.progress.v1`. A retomada automática só acontece no modo direto (em remux/transcode o tempo do arquivo convertido não corresponde ao original).
-- **Ao fechar o player** (Voltar, erro ou troca de episódio), o app chama `DELETE /api/torrent/:hash` para liberar RAM e banda do servidor na hora.
+- **Progresso:** salvo a cada 5 s, ao pausar, ao fechar o player e ao terminar, nas chaves `movie:tt...`, `series:tt...:T:E` de `cl.progress.v1`. A retomada automática só acontece no modo direto (no HLS a duração é a da janela ao vivo, não a do arquivo). No HLS, progresso parcial não é gravado; apenas o término confirmado pelo servidor salva `finished: true` (com `duration: 0`, para não poluir “Continuar assistindo”).
+- **Ao fechar o player** (Voltar, erro ou troca de episódio), o app chama `DELETE /api/torrent/:hash`; o servidor encerra as sessões HLS (mata o ffmpeg e remove a pasta temporária) e destrói o torrent.
 
 ## Limitações e recomendações
 
-- **Não foi testado em uma TV LG física** (não havia TV/aparelho webOS disponível): a validação foi feita no Edge (Chromium) em 1920×1080 e 1280×720, com servidor local e torrent semeado localmente. O código segue as restrições de compatibilidade do webOS 3.x+, mas o primeiro teste real na TV é seu.
+- **Não foi testado em uma TV LG física** (não havia TV/aparelho webOS disponível): a validação foi feita no Edge (Chromium) em 1920×1080 e 1280×720, com servidor local e torrent semeado localmente, além de um harness com `<video>` virtual simulando o pipeline da TV (25 verificações de fallback, `ended` prematuro, HLS e progresso). O código segue as restrições de compatibilidade do webOS 3.x+, mas o primeiro teste real na TV é seu.
 - **A TV precisa de internet** e de acesso ao servidor configurado; o app não baixa vídeos para assistir offline.
-- **Codecs:** o player usa o `<video>` da TV. MP4 H.264/AAC costuma tocar direto; HEVC/10 bits/4K em MKV e codecs exóticos dependem de remux/transcodificação no servidor. A Square Cloud tem 1 vCPU: transcode ao vivo funciona, mas fontes 4K pesadas podem engasgar — prefira 720p/1080p H.264 com bastante seeds.
+- **Codecs:** o player usa o `<video>` nativo da TV. MP4 e **MKV H.264/HEVC/AAC/AC3 costumam tocar direto** no pipeline do webOS; codecs exóticos (AV1, VC-1, áudio DTS/TrueHD em TVs antigas) ou contêineres como AVI/WMV caem no HLS remux; se ainda assim falhar, a transcodificação H.264/AAC no servidor resolve. A Square Cloud tem 1 vCPU: transcode ao vivo funciona, mas fontes 4K pesadas podem engasgar — prefira 720p/1080p H.264 com bastante seeds.
+- **Busca de tempo (setas ◀ ▶) no HLS:** a playlist é ao vivo/janela deslizante, então seek arbitrário não está disponível nesse modo (o app avisa com um toast). No modo direto (incluindo MKV) o seek funciona normalmente via Range.
 - **Legendas embutidas** em MKV não são extraídas; só as faixas `.srt/.vtt` externas do torrent aparecem.
 - **Legendas grandes** (dezenas de faixas) são baixadas sob demanda, uma por vez, o que evita dezenas de requisições simultâneas.
 - O app não faz login; quem tiver acesso à TV usa a mesma Minha Lista/progresso da TV.
@@ -134,11 +137,13 @@ O ponteiro do Magic Remote (mouse) também funciona: o elemento sob o cursor rec
 | “Sem conexão com o servidor do EmmanFlix” na abertura | Internet da TV; servidor em Ajustes (o padrão é `https://emmanflix.squareweb.app`); se apontou para o PC, use o IP da rede (`http://192.168.1.108:3000`) e libere a porta 3000 no firewall do Windows. |
 | `ares-install` não conecta | IP da TV mudou? Developer Mode ativo? Mesma passphrase? Rode `ares-setup-device` de novo e `ares-novacom --device tv --getkey`. |
 | App não aparece na TV | Procure na lista de apps instalados/“Recentes”; reinicie a TV (Modo desenvolvedor precisa estar ativo); `ares-launch --device tv com.emmanflix.tv`. |
-| “Formato .MKV não suportado” | O servidor está sem ffmpeg. Rode `npm.cmd install` no projeto (baixa o `ffmpeg-static`) ou use uma fonte MP4. |
-| Vídeo só com áudio / tela preta | Codec incompatível: use **Forçar transcodificação** ou escolha fonte MP4/H.264 com mais seeds. |
+| MKV não carrega / para após alguns segundos / aparece “Fim do filme” cedo | Atualize para o app TV **1.0.2** e servidor **1.2.1+**: MKV agora toca direto pelo player nativo (com Range) e, se falhar, cai sozinho no HLS remux; o fim prematuro não é mais marcado como concluído. Se ainda assim falhar, use **Forçar transcodificação (H.264)** ou escolha fonte MP4/H.264 com mais seeds. |
+| “Formato … não suportado” / HLS não inicia | O servidor está sem ffmpeg. Rode `npm.cmd install` no projeto (baixa o `ffmpeg-static`) ou use uma fonte MP4/MKV direta. |
+| Vídeo só com áudio / tela preta | Codec incompatível: use **Forçar transcodificação (H.264)** ou escolha fonte MP4/H.264 com mais seeds. |
+| “Reprodução interrompida” | O stream caiu antes do fim (peers lentos, ffmpeg encerrado). Toque em **Tentar novamente**; se repetir, **Forçar transcodificação** ou outra fonte. O episódio/filme não é marcado como concluído. |
 | Player fecha sozinho ou fonte some | O torrent foi removido do servidor por inatividade (30 min sem uso) ou erro de peers; escolha a fonte novamente. |
 | “Legenda: indisponível” | O `.srt` não pôde ser baixado (arquivo muito grande, peers lentos); tente outra faixa ou fonte. |
-| Continuar assistindo não retoma | Retomada só no modo direto; em remux/transcode o episódio começa do início. |
+| Continuar assistindo não retoma | Retomada só no modo direto; no HLS (remux/transcode) o episódio começa do início, e o progresso parcial desse modo não é gravado. |
 | Dados da TV sumiram | “Limpar dados locais” em Ajustes ou limpeza de dados do app pela TV — Minha Lista/progresso são locais. |
 
 ## Recompilar o pacote
@@ -170,7 +175,7 @@ webos/
       api.js                XHR, CORS, validação de servidor, Minha Lista/progresso, streams e legendas
       nav.js                navegação espacial, camadas, foco e rolagem
       ui.js                 ícones SVG, toasts, cards, estados vazios/erro, confirmação e teclado virtual
-      player.js             player em tela cheia (URL direta, torrent, remux/transcode, legendas, episódios)
+      player.js             player em tela cheia (URL direta, torrent direto/HLS, fallback, validação de fim, legendas, episódios)
       picker.js             seletor de fontes com score, chips e filtro por teclado
       views-home.js         Início
       views-catalog.js      Filmes e Séries
@@ -191,3 +196,10 @@ webos/
 - **Player com torrent:** torrent semeado localmente (tracker HTTP + WebTorrent) com MP4, MKV, MP4 HEVC e legendas `.srt` pt-BR/en — 13 verificações: MP4 direto tocando, legenda pt-BR automática via Blob exibindo o texto do cue, troca para inglês sob demanda, desligar/religar legenda, seek, progresso salvo, `DELETE` do torrent ao fechar (404 no servidor) e MKV via remux tocando.
 - **Séries e episódios:** 16 verificações — dica de próximo episódio, ▼ abrindo o seletor do T01 E02, fim de episódio com contagem regressiva e avanço automático para o T01 E03, episódio marcado como concluído, último episódio (“Você terminou esta série!”), fim de filme e cancelamento da contagem.
 - **Relatos de falha:** sem exceções JavaScript nos testes; os únicos erros de console foram o boot inicial contra o servidor público antes de ele receber o CORS (o teste aponta para o servidor local em seguida) e a URL inválida proposital no teste de erro do player.
+
+### Validação da versão 1.0.2 (MKV completo na TV)
+
+- **Servidor (porta 3998 + torrent semeado):** suíte `test-hls-local.mjs` com 20 verificações — MKV direto responde `206` com `video/x-matroska`, `Content-Range` e bytes corretos (início e fim do arquivo); `?mode=remux` explícito continua forçando fMP4 (não cai no direto); HLS remux e transcode geram `index.m3u8` (`EXTM3U`/`EXTINF`, TARGETDURATION 10 no remux por GOP do arquivo de teste e 2 no transcode), segmentos `.ts` com pacotes de 188 bytes e byte de sincronismo `0x47`, playlist legível pelo ffmpeg via HTTP, janela deslizante limitada (≤8 segmentos), `control` pause/resume, token inválido → 400, sessão inexistente → 404, `streamError`/`streamFinished` no status e `DELETE` removendo torrent e sessões (sem pastas `emmanflix-hls-*` órfãs no temporário).
+- **Player da TV (Edge CDP com `<video>` virtual simulando o webOS):** suíte `tv-e2e-mkv.mjs` com **25/25** verificações e zero exceções — MKV abre primeiro em `/stream/1` sem `?mode` (badge “Direto”); erro no direto faz fallback automático para `/hls/1/index.m3u8?mode=remux&t=...` (badge “HLS (remux)”); a URL HLS do player entrega playlist e segmento TS válidos; `ended` prematuro no HLS com `streamFinished=false` mostra “Reprodução interrompida” (sem salvar progresso falso); botão primário troca para HLS transcode (badge “HLS (H.264)”, playlist com segmentos de 2 s); transcode prematuro oferece apenas “Tentar novamente” + “Escolher outra fonte”; retry recria o token; fim confirmado pelo servidor mostra “Fim do filme” e salva `finished:true`; MP4 direto no fim real (posição ≈ duração + EOF do servidor) conclui e salva `currentTime/duration`; MP4 com `ended` cedo (3 s/30 s) ou com duração enganosa perto do fim mas sem EOF do servidor cai no HLS e não conclui; em **série**, fim prematuro não mostra “Você terminou esta série!” e não marca episódio, enquanto fim confirmado mostra “Episódio concluído” com contagem para T01 E02 e grava `finished`.
+- **Regressão de reprodução real no Edge:** suíte `tv-e2e-torrent.mjs` — MP4 direto toca (`readyState 4`, tempo correndo), legenda pt-BR automática e troca para inglês, seek +10 s, progresso salvo no Back e `DELETE` 404; o MKV de teste (H.264/AAC em Matroska) agora toca **direto** no Chromium (`mode: Direto`, `readyState 4`) — antes caía no remux fMP4; HEVC MP4 tocou direto no Edge com decodificador HEVC. A asserção antiga que esperava o badge “Remux (ffmpeg)” para MKV ficou obsoleta de propósito.
+- **Pendente:** confirmação do comportamento nativo em TV LG webOS física (MKV direto e HLS MPEG-TS), que não estava acessível ao agente; os caminhos do servidor e a lógica do player estão validados localmente.

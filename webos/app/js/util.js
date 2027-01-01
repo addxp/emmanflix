@@ -4,7 +4,7 @@
 
   var TV = root.TV = root.TV || {}
 
-  TV.APP_VERSION = '1.0.0'
+  TV.APP_VERSION = '1.0.2'
 
   function esc (value) {
     return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, function (c) {

@@ -13,7 +13,7 @@
   var PROGRESS_KEY = 'cl.progress.v1'
   var MAX_PROGRESS = 300
 
-  var DIRECT_EXTS = { mp4: 1, m4v: 1, webm: 1, mov: 1, ogv: 1 }
+  var DIRECT_EXTS = { mp4: 1, m4v: 1, webm: 1, mov: 1, ogv: 1, mkv: 1 }
   var SUB_EXTS = { srt: 1, vtt: 1 }
 
   // -------------------------------------------------------------------------

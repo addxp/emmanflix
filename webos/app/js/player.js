@@ -7,7 +7,7 @@
   var util = TV.util, UI = TV.UI, Api = TV.Api, Store = TV.store, Nav = TV.Nav
   var esc = util.esc
 
-  var DIRECT_EXTS = { mp4: 1, m4v: 1, webm: 1, mov: 1, ogv: 1 }
+  var DIRECT_EXTS = { mp4: 1, m4v: 1, webm: 1, mov: 1, ogv: 1, mkv: 1 }
   var STALL_MS = 32000
   var SLOW_HINT_MS = 18000
   var HIDE_UI_MS = 3600
@@ -46,10 +46,16 @@
   // Interface do player
   // -------------------------------------------------------------------------
 
+  function isHlsMode (s) {
+    return Boolean(s && (s.mode === 'remux' || s.mode === 'transcode'))
+  }
+
   function updateTimeUi (s) {
     var v = s.video
     var cur = isFinite(v.currentTime) && v.currentTime > 0 ? v.currentTime : 0
-    var dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0
+    // No HLS ao vivo a duração é a da janela deslizante (ou infinita), não a
+    // do arquivo; mostrar tempo total/barra proporcionais confundiria.
+    var dur = !isHlsMode(s) && isFinite(v.duration) && v.duration > 0 ? v.duration : 0
     var ratio = dur ? Math.min(1, Math.max(0, cur / dur)) : 0
     var pct = (ratio * 100).toFixed(2) + '%'
     s.ui.fill.style.width = pct
@@ -59,6 +65,7 @@
   }
 
   function updateBufferUi (s) {
+    if (isHlsMode(s)) { s.ui.buf.style.width = '0%'; return }
     var v = s.video
     var end = 0
     try {
@@ -95,8 +102,8 @@
     var el = s.ui.modeBadge
     if (!el) return
     var text = 'Direto'
-    if (s.mode === 'transcode') text = 'Transcodificado (H.264)'
-    else if (s.mode === 'remux') text = 'Remux (ffmpeg)'
+    if (s.mode === 'transcode') text = 'HLS (H.264)'
+    else if (s.mode === 'remux') text = 'HLS (remux)'
     else if (s.mode === 'url') text = 'Link direto'
     el.textContent = text
   }
@@ -182,8 +189,16 @@
     var v = s.video
     var dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0
     var cur = isFinite(v.currentTime) ? v.currentTime : 0
-    if (!dur) return
-    if (!force && cur < 5) return
+    if (isHlsMode(s)) {
+      // Janela ao vivo do HLS: posição/duração não correspondem ao arquivo.
+      // Só registra o término quando o servidor confirmou o fim do stream.
+      if (!s.finished) return
+      dur = 0
+      cur = 0
+    } else {
+      if (!dur) return
+      if (!force && cur < 5) return
+    }
     Store.saveProgress({
       key: s.progressKey,
       metaKey: s.metaKey,
@@ -409,10 +424,38 @@
 
   function seekBy (s, delta) {
     var v = s.video
-    if (!isFinite(v.duration) || v.duration <= 0) return
+    if (!isFinite(v.duration) || v.duration <= 0) {
+      if (isHlsMode(s)) UI.toast('Busca por tempo indisponível no modo HLS. Use uma fonte direta para avançar ou voltar.')
+      return
+    }
     var target = Math.max(0, Math.min(v.duration - 0.25, (isFinite(v.currentTime) ? v.currentTime : 0) + delta))
     try { v.currentTime = target } catch (e) {}
     updateTimeUi(s)
+  }
+
+  function ffmpegAvailable (s) {
+    if (s && s.status && s.status.ffmpeg) return !!s.status.ffmpeg.available
+    return !!(TV.App && TV.App.boot && TV.App.boot.ffmpeg && TV.App.boot.ffmpeg.available)
+  }
+
+  function errorActions (s) {
+    var actions = []
+    var hasFfmpeg = ffmpegAvailable(s)
+    if (s.infoHash) {
+      if (s.mode === 'direct' && hasFfmpeg) {
+        actions.push({ label: 'Tentar via HLS (remux)', kind: 'primary', onClick: function () { switchSourceMode(s, 'remux') } })
+        actions.push({ label: 'Forçar transcodificação (H.264)', onClick: function () { switchSourceMode(s, 'transcode') } })
+      } else if (s.mode === 'remux' && hasFfmpeg) {
+        actions.push({ label: 'Forçar transcodificação (H.264)', kind: 'primary', onClick: function () { switchSourceMode(s, 'transcode') } })
+      }
+      actions.push({ label: 'Tentar novamente', kind: actions.length ? 'ghost' : 'primary', onClick: function () { retryTorrent(s) } })
+    } else if (s.stream && s.stream.infoHash) {
+      actions.push({ label: 'Tentar novamente', kind: 'primary', onClick: function () { retryTorrent(s) } })
+    } else if (s.stream && s.stream.isDirectUrl) {
+      actions.push({ label: 'Tentar novamente', kind: 'primary', onClick: function () { playVideoUrl(s, s.stream.url) } })
+    }
+    actions.push({ label: 'Escolher outra fonte', kind: actions.length ? 'ghost' : 'primary', onClick: function () { switchSource(s) } })
+    return actions
   }
 
   function showTorrentError (s, message) {
@@ -420,26 +463,38 @@
     clearTimeout(pollTimer); pollTimer = null
     clearVidTimers()
     clearTimeout(slowTimer); slowTimer = null
+    clearInterval(progressTimer); progressTimer = null
+    clearInterval(nextTimer); nextTimer = null
     s.failed = true
     s.softVisible = false
+    try { s.video.pause() } catch (e) {}
     var clean = util.stripTags(message || 'O torrent não respondeu. Ele pode estar sem peers no momento.')
-    var actions = []
-    if (s.infoHash && s.mode === 'direct' && s.ext !== 'webm') {
-      actions.push({ label: 'Tentar transcodificar', kind: 'primary', onClick: function () { switchSourceMode(s, 'transcode') } })
-    } else if (s.infoHash && s.mode === 'remux') {
-      actions.push({ label: 'Forçar transcodificação', kind: 'primary', onClick: function () { switchSourceMode(s, 'transcode') } })
-    }
-    if (!s.infoHash && s.stream && s.stream.infoHash) {
-      actions.push({ label: 'Tentar novamente', kind: 'primary', onClick: function () { retryTorrent(s) } })
-    }
-    actions.push({ label: 'Escolher outra fonte', kind: actions.length ? 'ghost' : 'primary', onClick: function () { switchSource(s) } })
-    if (s.infoHash) actions.push({ label: 'Tentar novamente', onClick: function () { retryTorrent(s) } })
     setStatus(s, {
       title: 'Não foi possível abrir esta fonte',
       text: clean,
       spinner: false,
       stats: torrentStats(s.status),
-      actions: actions
+      actions: errorActions(s)
+    })
+  }
+
+  function showTruncatedEnd (s, detail) {
+    if (state !== s) return
+    clearTimeout(pollTimer); pollTimer = null
+    clearVidTimers()
+    clearTimeout(slowTimer); slowTimer = null
+    clearInterval(progressTimer); progressTimer = null
+    clearInterval(nextTimer); nextTimer = null
+    s.failed = true
+    s.softVisible = false
+    try { s.video.pause() } catch (e) {}
+    var extra = detail ? util.stripTags(detail) + ' ' : ''
+    setStatus(s, {
+      title: 'Reprodução interrompida',
+      text: extra + 'O vídeo parou antes do fim do arquivo — o episódio ou filme não terminou. Tente novamente, force a transcodificação ou escolha outra fonte.',
+      spinner: false,
+      stats: torrentStats(s.status),
+      actions: errorActions(s)
     })
   }
 
@@ -448,12 +503,16 @@
     if (!s.stream || !s.stream.infoHash) { switchSource(s); return }
     clearTimeout(pollTimer); pollTimer = null
     clearInterval(progressTimer); progressTimer = null
+    clearInterval(nextTimer); nextTimer = null
     clearVidTimers()
     s.playingPrepared = false
     s.started = false
     s.finished = false
     s.failed = false
+    s.endedChecking = false
     s.softVisible = false
+    s.hlsToken = ''
+    s.fellBack = false
     s.lastStreamError = null
     s.lastError = null
     try { s.video.pause(); s.video.removeAttribute('src'); s.video.load() } catch (e) {}
@@ -466,6 +525,10 @@
     if (!s.infoHash || (s.fileIdx === null && s.fileIdx !== 0)) return
     s.playingPrepared = false
     s.mode = mode
+    s.hlsToken = ''
+    s.endedChecking = false
+    // Troca manual: remux/transcode não devem cair de novo no fallback automático.
+    if (mode !== 'direct') s.fellBack = true
     s.failed = false
     s.finished = false
     s.started = false
@@ -473,6 +536,24 @@
     clearVidTimers()
     try { s.video.pause() } catch (e) {}
     prepareAndPlay(s, (s.files && s.files[s.fileIdx]) || {})
+  }
+
+  // Fallback automático: arquivo direto (MP4/MKV etc.) falhou no pipeline
+  // nativo; tenta uma única vez via HLS (remux) no mesmo torrent.
+  function fallbackToHls (s) {
+    if (!s || state !== s || !s.infoHash || s.mode !== 'direct' || s.fellBack || !ffmpegAvailable(s)) return false
+    s.fellBack = true
+    s.mode = 'remux'
+    s.softVisible = false
+    s.failed = false
+    s.finished = false
+    s.started = false
+    s.endedChecking = false
+    clearVidTimers()
+    try { s.video.pause() } catch (e) {}
+    UI.toast('A reprodução direta falhou; tentando via HLS (remux)…')
+    prepareAndPlay(s, (s.files && s.files[s.fileIdx]) || {})
+    return true
   }
 
   function switchSource (s) {
@@ -550,50 +631,64 @@
     armSlowHint(s)
   }
 
+  function newHlsToken () {
+    return 'tv' + Math.random().toString(36).slice(2, 10) + new Date().getTime().toString(36).slice(-4)
+  }
+
   function prepareAndPlay (s, file) {
     var hash = s.infoHash
     var idx = s.fileIdx
-    var ffmpegAvailable = s.status && s.status.ffmpeg ? !!s.status.ffmpeg.available : !!(TV.App.boot && TV.App.boot.ffmpeg && TV.App.boot.ffmpeg.available)
+    var hasFfmpeg = ffmpegAvailable(s)
     clearVidTimers()
     s.softVisible = false
     s.failed = false
     s.finished = false
     s.started = false
+    s.endedChecking = false
     s.lastStreamError = null
+    s.modeStartedAt = new Date().getTime()
     resetSubs(s)
 
     var base = Api.url('/api/torrent/' + encodeURIComponent(hash) + '/stream/' + idx)
-    var streamUrl
-    if (s.mode === 'transcode') {
-      streamUrl = base + '?mode=transcode'
-    } else if (DIRECT_EXTS[s.ext]) {
-      s.mode = 'direct'
-      streamUrl = base
-    } else if (ffmpegAvailable) {
-      s.mode = 'remux'
-      streamUrl = base + '?mode=remux'
-    } else {
-      s.playingPrepared = false
-      s.failed = true
-      updateModeBadge(s)
-      setStatus(s, {
-        title: 'Formato .' + String(s.ext || '').toUpperCase() + ' não suportado',
-        text: 'O servidor não tem ffmpeg disponível para converter este arquivo. Escolha uma fonte em MP4/WebM ou peça para ativarem o ffmpeg no servidor.',
-        spinner: false,
-        actions: [{ label: 'Escolher outra fonte', kind: 'primary', onClick: function () { switchSource(s) } }]
-      })
-      return
+    // 'direct' entrega o arquivo como está (MKV incluído: o pipeline nativo do
+    // webOS toca Matroska; o ExoPlayer do Android também). 'remux' e 'transcode'
+    // usam HLS com segmentos MPEG-TS, reproduzido de forma confiável pelo player
+    // nativo do webOS (o MP4 fragmentado por pipe travava após poucos segundos).
+    var target = s.mode
+    if (target !== 'remux' && target !== 'transcode') {
+      target = DIRECT_EXTS[s.ext] ? 'direct' : 'remux'
     }
+    var streamUrl
+    if (target === 'direct') {
+      streamUrl = base
+    } else {
+      if (!hasFfmpeg) {
+        s.playingPrepared = false
+        s.failed = true
+        s.mode = target
+        updateModeBadge(s)
+        setStatus(s, {
+          title: 'Formato .' + String(s.ext || '').toUpperCase() + ' não suportado',
+          text: 'O servidor não tem ffmpeg disponível para converter este arquivo. Escolha uma fonte em MP4/MKV/WebM ou peça para ativarem o ffmpeg no servidor.',
+          spinner: false,
+          actions: [{ label: 'Escolher outra fonte', kind: 'primary', onClick: function () { switchSource(s) } }]
+        })
+        return
+      }
+      s.hlsToken = newHlsToken()
+      streamUrl = Api.url('/api/torrent/' + encodeURIComponent(hash) + '/hls/' + idx + '/index.m3u8?mode=' + target + '&t=' + encodeURIComponent(s.hlsToken))
+    }
+    s.mode = target
 
     s.playingPrepared = true
     updateModeBadge(s)
-    var isFfmpeg = s.mode === 'remux' || s.mode === 'transcode'
+    var isHls = target === 'remux' || target === 'transcode'
     setStatus(s, {
       title: 'Preparando reprodução…',
-      text: isFfmpeg && s.mode === 'remux'
-        ? 'Convertendo o contêiner em tempo real (ffmpeg). O vídeo começa assim que os primeiros trechos chegam.'
-        : isFfmpeg
-          ? 'Transcodificando para H.264 em tempo real. Pode levar alguns segundos e usar bastante CPU.'
+      text: isHls && target === 'remux'
+        ? 'Convertendo o contêiner em tempo real (HLS/ffmpeg). O vídeo começa assim que os primeiros trechos chegam.'
+        : isHls
+          ? 'Transcodificando para H.264 em tempo real (HLS). Pode levar alguns segundos e usar bastante CPU.'
           : 'Carregando os primeiros trechos do arquivo.',
       spinner: true
     })
@@ -603,6 +698,9 @@
     startProgressTimer(s)
     armSlowHint(s)
     wake(s)
+    // Garante o polling de status mesmo quando a troca de modo veio de uma
+    // tela de erro (que limpou o timer); schedulePoll é idempotente.
+    if (s.infoHash) schedulePoll(s, 1500)
   }
 
   function applyTorrentStatus (s, status) {
@@ -629,9 +727,13 @@
       return
     }
     if (status.streamError && status.streamError !== s.lastStreamError) {
-      s.lastStreamError = status.streamError
-      var v = s.video
-      if (v.error || v.readyState === 0) { showTorrentError(s, status.streamError); return }
+      // Ignora o erro da tentativa anterior logo após trocar de modo/fonte.
+      var age = new Date().getTime() - (s.modeStartedAt || 0)
+      if (age >= 2500) {
+        s.lastStreamError = status.streamError
+        var v = s.video
+        if (v.error || v.readyState === 0) { showTorrentError(s, status.streamError); return }
+      }
     }
     if (status.error && status.error !== s.lastError) {
       s.lastError = status.error
@@ -649,6 +751,7 @@
       if (!hash) return
       Api.getTorrent(hash, function (err, next) {
         if (state !== s || s.finished) return
+        if (s.endedChecking || s.failed) { schedulePoll(s, 600); return }
         if (err) {
           if (err.status === 404) {
             showTorrentError(s, 'A fonte foi encerrada no servidor. Escolha a fonte novamente.')
@@ -702,58 +805,41 @@
     })
   }
 
-  function showRemuxError (s) {
-    s.failed = true
-    setStatus(s, {
-      title: 'Não foi possível remuxar este arquivo',
-      text: 'O codec de vídeo pode ser incompatível com o player (ex.: HEVC/Dolby Vision) ou os peers pararam de responder. Tente forçar a transcodificação para H.264 — usa mais CPU, mas costuma funcionar.',
-      spinner: false,
-      stats: torrentStats(s.status),
-      actions: [
-        { label: 'Forçar transcodificação', kind: 'primary', onClick: function () { switchSourceMode(s, 'transcode') } },
-        { label: 'Escolher outra fonte', onClick: function () { switchSource(s) } },
-        { label: 'Tentar novamente', onClick: function () { retryTorrent(s) } }
-      ]
-    })
-  }
-
   function onVideoError (s) {
     if (state !== s) return
+    if (s.mode === 'direct' && fallbackToHls(s)) return
     clearInterval(progressTimer); progressTimer = null
+    clearInterval(nextTimer); nextTimer = null
+    clearTimeout(pollTimer); pollTimer = null
     clearVidTimers()
-    if (s.mode === 'remux') { showRemuxError(s); return }
     s.failed = true
     s.softVisible = false
-    var actions = []
-    if (s.mode === 'direct' && s.infoHash && s.ext !== 'webm') {
-      actions.push({ label: 'Tentar transcodificar', kind: 'primary', onClick: function () { switchSourceMode(s, 'transcode') } })
-    }
-    if (!s.infoHash && s.stream && s.stream.isDirectUrl) {
-      actions.push({ label: 'Tentar novamente', kind: actions.length ? 'ghost' : 'primary', onClick: function () { playVideoUrl(s, s.stream.url) } })
-    }
-    actions.push({ label: 'Escolher outra fonte', kind: actions.length ? 'ghost' : 'primary', onClick: function () { switchSource(s) } })
-    if (s.infoHash) actions.push({ label: 'Tentar novamente', onClick: function () { retryTorrent(s) } })
-    if (s.infoHash && s.mode === 'transcode') {
-      // já é a última tentativa de conversão; a saída é trocar de fonte
-      actions = [{ label: 'Escolher outra fonte', kind: 'primary', onClick: function () { switchSource(s) } },
-        { label: 'Tentar novamente', onClick: function () { retryTorrent(s) } }]
+    var title = 'Erro ao reproduzir'
+    var text
+    if (s.mode === 'remux') {
+      title = 'Não foi possível reproduzir via HLS (remux)'
+      text = 'O codec de vídeo pode ser incompatível com o player (ex.: HEVC/Dolby Vision) ou os peers pararam de responder. Tente forçar a transcodificação para H.264 — usa mais CPU, mas costuma funcionar.'
+    } else if (s.mode === 'transcode') {
+      text = 'A fonte não pôde ser reproduzida nem após a transcodificação. Tente novamente ou escolha outra fonte.'
+    } else if (s.mode === 'direct') {
+      text = 'O player não conseguiu reproduzir este arquivo (codec/contêiner incompatível) ou os peers não enviaram dados a tempo. Tente novamente ou escolha outra fonte.'
+    } else {
+      text = 'A fonte selecionada não pôde ser reproduzida. Tente novamente ou escolha outra fonte.'
     }
     setStatus(s, {
-      title: 'Erro ao reproduzir',
-      text: s.mode === 'direct'
-        ? 'O player não conseguiu reproduzir este arquivo (codec/contêiner incompatível) ou os peers não enviaram dados a tempo. Tente transcodificar ou escolha outra fonte.'
-        : s.mode === 'transcode'
-          ? 'A fonte não pôde ser reproduzida nem após a transcodificação. Tente novamente ou escolha outra fonte.'
-          : 'A fonte selecionada não pôde ser reproduzida. Tente novamente ou escolha outra fonte.',
+      title: title,
+      text: text,
       spinner: false,
       stats: torrentStats(s.status),
-      actions: actions
+      actions: errorActions(s)
     })
   }
 
-  function onEnded (s) {
+  function completePlayback (s) {
     if (state !== s) return
     s.finished = true
+    s.failed = false
+    s.endedChecking = false
     clearInterval(progressTimer); progressTimer = null
     clearTimeout(pollTimer); pollTimer = null
     clearVidTimers()
@@ -829,6 +915,58 @@
       s.videos = fetched
       s.media.meta = util.extend({}, s.media.meta || {}, data.meta || {})
       finishWithVideos(fetched)
+    })
+  }
+
+  // O evento 'ended' só é aceito como fim real do arquivo quando:
+  //  - no modo direto, a posição atual está perto da duração real informada
+  //    pelo contêiner E o servidor confirma que o stream chegou ao EOF; ou
+  //  - no HLS (remux/transcode), o servidor confirma que o ffmpeg terminou o
+  //    arquivo sem erro (playlist com ENDLIST). A janela ao vivo do HLS não
+  //    tem duração confiável para validar pelo player.
+  // Caso contrário é um fim prematuro (o antigo fMP4 parava após segundos):
+  // não marca como concluído, tenta HLS uma vez no modo direto ou mostra
+  // "Reprodução interrompida".
+  function onEnded (s) {
+    if (state !== s || s.endedChecking) return
+    var v = s.video
+    var cur = isFinite(v.currentTime) ? v.currentTime : 0
+    var dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 0
+    if (s.mode === 'url') {
+      if (dur > 0 && cur > 0 && cur < dur - 3) { showTruncatedEnd(s, ''); return }
+      completePlayback(s)
+      return
+    }
+    var durationKnown = dur > 0
+    var nearEnd = s.mode === 'direct' && durationKnown && cur >= Math.max(0, dur - 3)
+    if (!s.infoHash) {
+      if (nearEnd || !durationKnown) completePlayback(s)
+      else showTruncatedEnd(s, '')
+      return
+    }
+    s.endedChecking = true
+    Api.getTorrent(s.infoHash, function (err, status) {
+      if (state !== s) return
+      s.endedChecking = false
+      if (err) {
+        if (err.status === 404) {
+          showTorrentError(s, 'A fonte foi encerrada no servidor. Escolha a fonte novamente.')
+          return
+        }
+        if (s.mode === 'direct' && fallbackToHls(s)) return
+        showTruncatedEnd(s, '')
+        return
+      }
+      s.status = status
+      var ok = Boolean(status && status.streamFinished && !status.streamError)
+      var hls = s.mode === 'remux' || s.mode === 'transcode'
+      // Direto com duração conhecida exige estar perto do fim; sem duração
+      // (contêiner estranho), o EOF do servidor é a confirmação possível.
+      var directEofNoDuration = s.mode === 'direct' && !durationKnown
+      if (ok && (nearEnd || hls || directEofNoDuration)) { completePlayback(s); return }
+      if (hls && status && status.streamError) { showTorrentError(s, status.streamError); return }
+      if (s.mode === 'direct' && fallbackToHls(s)) return
+      showTruncatedEnd(s, status && status.streamError ? status.streamError : '')
     })
   }
 
@@ -927,6 +1065,10 @@
       ext: '',
       files: null,
       mode: 'direct',
+      hlsToken: '',
+      fellBack: false,
+      modeStartedAt: 0,
+      endedChecking: false,
       status: null,
       finished: false,
       failed: false,
