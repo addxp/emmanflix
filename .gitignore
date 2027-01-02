@@ -9,9 +9,11 @@ tools/cloudflared.exe
 !public/app/EmmanFlix.apk
 *.idsig
 *.ipk
+*.wgt
 *.exe
 pc/EmmanFlix.ico
 webos/build/
+tizen/build/
 *.log
 *.tmp
 _*
