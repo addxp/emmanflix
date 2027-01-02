@@ -13,7 +13,7 @@ App próprio para TV (pacote `EmmanFlix1`, app `EmmanFlix1.EmmanFlix`, versão `
 
 O `.wgt` tem 24 arquivos, **203.212 bytes (199 KB)** (fontes e ícone incluídos) e SHA-256 `55EA8D1F6B7806702B373C0F5175B709E9CC362C29E030CAD8274575F8BE9302`.
 
-> **Importante:** esse `.wgt` é **estrutural (não assinado)**. A TV Samsung só instala pacotes `.wgt` assinados com um certificado Samsung feito no **Tizen Studio + Certificate Manager** e vinculado ao **DUID da TV** (veja “Como instalar na TV”). O arquivo serve para conferir o conteúdo, para guardar como cópia de referência e como entrada do comando de assinatura; a pasta `tizen\build\wgt\` já é exatamente o que o `tizen package` espera.
+> **Importante:** esse `.wgt` é **estrutural (não assinado)**. A TV Samsung só instala pacotes `.wgt` assinados com um certificado Samsung criado no **Certificate Manager do Tizen SDK atual** (extensão de IDE + Baseline SDK) e vinculado ao **DUID da TV** (veja “Como instalar na TV”). O arquivo serve para conferir o conteúdo, para guardar como cópia de referência e como entrada do comando de assinatura (`tz pack`); a pasta `tizen\build\wgt\` também está pronta para quem preferir assinar pela interface da extensão Tizen TV do VS Code.
 
 ## O que o app faz
 
@@ -36,14 +36,21 @@ O `.wgt` tem 24 arquivos, **203.212 bytes (199 KB)** (fontes e ícone incluídos
 
 ## Como instalar na TV (modo desenvolvedor Samsung)
 
-Não é necessário root. O caminho oficial é o **Developer Mode** da Samsung + **Tizen Studio** (com as extensões de TV e o Certificate Manager) em um PC na mesma rede Wi-Fi da TV. O pacote precisa ser **assinado** com um certificado Samsung que inclua o **DUID da TV**.
+Não é necessário root. O caminho oficial atual é o **Developer Mode** da Samsung + uma das extensões de IDE do **Tizen SDK** em um PC na mesma rede Wi-Fi da TV:
+
+- **Visual Studio Code Extension for Tizen** (recomendada): no VS Code, abra as Extensões, procure **Tizen** e instale a extensão oficial. Na primeira abertura ela pede o caminho do SDK e baixa/instala sozinha o **Baseline SDK** (padrão no Windows: `C:\Users\<usuário>\.tizen-extension-platform`).
+- **Visual Studio Tools for Tizen** (alternativa, para quem usa o Visual Studio completo no Windows): instala o mesmo Baseline SDK.
+
+> **Tizen Studio (o IDE antigo baseado em Eclipse) está obsoleto e não é mais suportado — não o instale nem o use.** As extensões de IDE acima instalam e compartilham o **Baseline SDK**, que já traz o Package Manager, o Certificate Manager, o Device Manager, o SDB (`sdb.exe`) e o CLI Tizen-Core (`tz.exe`).
+
+O pacote precisa ser **assinado** com um certificado Samsung que inclua o **DUID da TV**.
 
 ### 1. Preparar a TV
 
 1. Na TV, abra **Smart Hub → Apps**.
 2. Role até **Configurações de Apps** (*App Settings*) e, com o painel aberto, digite **`1` `2` `3` `4` `5`** no controle remoto (um dígito após o outro). Abre a janela de configuração do **Developer mode**.
 3. Ligue a chave **Developer mode** (On).
-4. Informe o **IP do PC** onde o Tizen Studio está instalado (não o IP da TV) e clique em **OK**. O PC e a TV precisam estar na mesma rede.
+4. Informe o **IP do PC** onde o Tizen SDK está instalado (não o IP da TV) e clique em **OK**. O PC e a TV precisam estar na mesma rede.
 5. Reinicie a TV. Ao abrir os Apps de novo, aparece o aviso **Develop Mode** no topo da tela.
 6. Anote o **IP da TV**: Configurações → Geral → Rede → Status da rede (ex.: `192.168.1.50`).
 
@@ -51,58 +58,67 @@ Não é necessário root. O caminho oficial é o **Developer Mode** da Samsung +
 
 ### 2. Preparar o PC (uma vez só)
 
-1. Instale o **Tizen Studio** (4.6 ou mais novo) com as extensões de TV: no instalador, escolha a opção **Tizen Studio with TV Extension** (ou, no Package Manager, instale **Samsung TV Extensions** e **Samsung Certificate Extension**).
-2. Abra o **Certificate Manager** (dentro do Tizen Studio, em *Tools → Certificate Manager*).
-3. Crie um perfil novo do tipo **Samsung**:
-   - **Author Certificate:** crie um certificado de autor novo (ou use um existente).
-   - **Distributor Certificate:** faça login com a **conta Samsung** (gratuita) e escolha o tipo de dispositivo **TV**.
-4. Conecte o PC à TV e pegue o **DUID** para adicionar ao certificado de distribuidor:
-   - No Tizen Studio, abra o **Device Manager**, ou use a CLI (as ferramentas ficam em `C:\tizen-studio\tools\` — `sdb.exe` — e `C:\tizen-studio\tools\ide\` — `tizen.bat`; se o Tizen Studio tiver sido instalado em outra pasta, ajuste os caminhos):
+1. Instale o **Visual Studio Code** e a extensão **Tizen** (Marketplace; a extensão baixa e instala o **Baseline SDK** no primeiro uso — aceite o caminho padrão ou anote o caminho escolhido).
+2. No painel **Tizen** (barra lateral) → **Baseline Tools → Package Manager**:
+   - em **Repository**, confira o **TV repository** e, em **Advanced SDK Installation**, instale o **Samsung TV SDK** (Samsung Smart TV Extension) — escolha a versão de TV mais adequada ao modelo (o app é compatível com Tizen 2.3+);
+   - confirme que a **Samsung Certificate Extension** está instalada (ela aparece no Package Manager como repositório de extensão já ativo; sem ela não dá para criar o perfil Samsung).
+3. Conecte o PC à TV e pegue o **DUID**. As ferramentas do Baseline SDK ficam, por padrão, em `%USERPROFILE%\.tizen-extension-platform\server\sdktools\data\tools\` (`sdb.exe`, `tizen-core\tz.exe`); se você escolheu outro caminho para o SDK na extensão, ajuste os comandos:
 
-```powershell
-C:\tizen-studio\tools\sdb.exe connect 192.168.1.50
-C:\tizen-studio\tools\sdb.exe shell 0 getduid
+```cmd
+"%USERPROFILE%\.tizen-extension-platform\server\sdktools\data\tools\sdb.exe" connect 192.168.1.50
+"%USERPROFILE%\.tizen-extension-platform\server\sdktools\data\tools\sdb.exe" devices
+"%USERPROFILE%\.tizen-extension-platform\server\sdktools\data\tools\sdb.exe" shell 0 getduid
 ```
 
-   - O comando devolve o DUID da TV. No Certificate Manager, edite o **Distributor Certificate** do perfil e adicione esse DUID à lista de dispositivos.
-   - O `sdb` pode pedir para aceitar a conexão na TV na primeira vez (“Permitir depuração”/Allow); aceite no controle remoto.
+   - `sdb devices` deve listar a TV como `192.168.1.50:26101    device    <nome/modelo da TV>`. O **serial** (`<IP>:26101`, primeira coluna) é o que você usa no `tz install`; o nome/modelo aparece na terceira coluna.
+   - `sdb shell 0 getduid` devolve o **DUID** da TV (em versões mais novas do SDB, `sdb shell getduid`).
+   - Na primeira conexão o `sdb` pode pedir para aceitar a depuração na TV; aceite pelo controle remoto.
+4. Crie o perfil de certificado **Samsung**:
+   - No VS Code, abra o painel **Tizen → Active Targets → Certificate** (ou **Baseline Tools → Certificate Manager**) e escolha **Create a new Certificate**; ou use **ACTIONS → Create Certificate**.
+   - Dê um nome ao perfil (ex.: `emmanflix`) e escolha o tipo **Samsung** (*Create Samsung Certificate*).
+   - Preencha o **Author Certificate** (seus dados de autor).
+   - Em **Distributor Details**, escolha o nível/versão e marque o **DUID da TV** na lista de dispositivos (ele aparece depois do `sdb connect`).
+   - Faça login com a **conta Samsung Developers** (gratuita) quando pedido e salve o perfil. Deixe-o como perfil ativo para assinatura.
 
 ### 3. Assinar o pacote `.wgt`
 
-Com o perfil do Certificate Manager criado (ex.: nome `emmanflix`), assine a pasta pronta `tizen\build\wgt\` (ela é o resultado do `tizen build-web`, pronta para empacotar):
+O `.wgt` entregue é estrutural (não assinado). Com o perfil Samsung criado (ex.: `emmanflix`), assine-o com o CLI Tizen-Core (`tz.exe`) do Baseline SDK, que re-assina o pacote existente:
 
-```powershell
-C:\tizen-studio\tools\ide\tizen.bat package -t wgt -s emmanflix -o "C:\Users\emmanuel\cinelivre\tizen\build\assinado" -- "C:\Users\emmanuel\cinelivre\tizen\build\wgt"
+```cmd
+"%USERPROFILE%\.tizen-extension-platform\server\sdktools\data\tools\tizen-core\tz.exe" pack -t wgt -s emmanflix -b "C:\Users\emmanuel\cinelivre\EmmanFlix-TV-1.0.0-unsigned.wgt" -o "C:\Users\emmanuel\cinelivre\tizen\build\EmmanFlix-TV-1.0.0.wgt"
 ```
 
-Troque `emmanflix` pelo nome do perfil criado. O comando gera `EmmanFlix1-1.0.0.wgt` (assinado) na pasta de saída. Se o `tizen.bat` não for encontrado, confira a pasta de instalação do Tizen Studio.
-
-Alternativa 100% pela interface: no **Tizen Studio**, importe/abra a pasta `tizen\build\wgt` como projeto web e use **File → Package → Tizen Package** (ou clique com o botão direito → *Build Signed Package*), escolhendo o perfil e a TV como destino.
+- Troque `emmanflix` pelo nome do perfil criado. O comando gera o `.wgt` **assinado** em `tizen\build\EmmanFlix-TV-1.0.0.wgt` (o `-unsigned` continua igual).
+- Se o `tz` não achar o perfil (erro de `profiles.xml`), informe o caminho do `profiles.xml` com `-p "<caminho>"` ou deixe o perfil como ativo no Certificate Manager.
+- **Alternativa pela interface:** instale no VS Code a extensão **Tizen TV** (`tizensdk.tizentv`; procure `tizentv` no Marketplace), abra a pasta `C:\Users\emmanuel\cinelivre\tizen\build\wgt` e rode na paleta de comandos **Tizen TV: Build Signed Package** — o `.wgt` assinado sai na raiz da pasta aberta. A mesma extensão tem **Tizen TV: Run Certificate Manager** e **Tizen TV: Launch Application** (configurando `tizentv.targetDeviceAddress` com o IP da TV e `tizentv.hostPCAddress` com o IP do PC).
 
 ### 4. Instalar e abrir
 
-```powershell
-C:\tizen-studio\tools\sdb.exe connect 192.168.1.50
-C:\tizen-studio\tools\sdb.exe devices
-C:\tizen-studio\tools\ide\tizen.bat install-permit -t "NOME_DA_TV"
-C:\tizen-studio\tools\ide\tizen.bat install -n "C:\Users\emmanuel\cinelivre\tizen\build\assinado\EmmanFlix1-1.0.0.wgt" -t "NOME_DA_TV"
+Com o `.wgt` assinado e a TV conectada, instale pelo `tz install` (ou, pela interface, no painel Tizen → Baseline Tools → **Device Manager**, botão direito na TV → **Install app** → escolha o `.wgt`):
+
+```cmd
+"%USERPROFILE%\.tizen-extension-platform\server\sdktools\data\tools\sdb.exe" connect 192.168.1.50
+"%USERPROFILE%\.tizen-extension-platform\server\sdktools\data\tools\sdb.exe" devices
+"%USERPROFILE%\.tizen-extension-platform\server\sdktools\data\tools\tizen-core\tz.exe" install -e "192.168.1.50:26101" -p "C:\Users\emmanuel\cinelivre\tizen\build\EmmanFlix-TV-1.0.0.wgt"
 ```
 
-- `sdb devices` lista os dispositivos conectados e mostra o **nome da TV** (terceira coluna, ex.: `UE65NU7400`); use exatamente esse valor em `-t`. O nome também aparece no Device Manager do Tizen Studio.
-- **`install-permit`** (com certificado Samsung): libera a instalação de apps assinados por você nesta TV. Pode ser feito uma vez pela CLI, como acima, ou no Tizen Studio em **Tools → Device Manager → botão direito na TV → Permit to install applications**.
-- Para abrir pela linha de comando (opcional): `C:\tizen-studio\tools\ide\tizen.bat run -p EmmanFlix1.EmmanFlix -t "NOME_DA_TV"`.
+- `-e` é o **serial** da TV mostrado em `sdb devices` (normalmente `<IP da TV>:26101`); `-p` é o caminho do `.wgt` assinado.
+- O comando devolve `install completed` / `cmd_ret:0` quando a TV aceita o pacote.
 - Se a instalação der certo, o **EmmanFlix** aparece na lista de Apps da TV (ícone com o “E” vermelho). Nas próximas vezes, basta abrir por lá — não precisa do PC.
-- Se você mudar de certificado/perfil depois (por exemplo, criar um certificado Samsung novo), **assine o pacote de novo** antes de reinstalar.
+- Se você recompilar o app ou mudar o certificado/perfil, assine o `.wgt` de novo antes de reinstalar.
 
 ### Erros comuns de assinatura/instalação
 
 | Mensagem | Causa e solução |
 | --- | --- |
-| `install failed[118, -11] Author certificate not match` | Já existe um EmmanFlix instalado na TV assinado com outro certificado de autor. Desinstale o app na TV (Apps → EmmanFlix → Desinstalar/Excluir; ou `tizen uninstall -p EmmanFlix1.EmmanFlix -t "NOME_DA_TV"`) e instale de novo. |
-| `install failed[118, -12] Invalid certificate chain` | O **Distributor Certificate** não inclui o DUID desta TV, ou o pacote não foi assinado com o perfil certo. Confira o DUID (`sdb shell 0 getduid`), adicione-o ao certificado no Certificate Manager e assine/instale de novo. |
-| `install failed[118, -13]` / erro de dispositivo não encontrado | O `-t` não é o nome mostrado em `sdb devices`; ou a TV não está conectada (`sdb connect <IP da TV>`; TV e PC na mesma rede com o Developer Mode ativo e o IP do PC correto). |
-| `tizen: command not found` | Use o caminho completo `C:\tizen-studio\tools\ide\tizen.bat` ou acrescente `C:\tizen-studio\tools\ide` e `C:\tizen-studio\tools` ao `PATH`. |
-| App instala mas fecha na hora / não abre | Confirme que o pacote foi assinado (não use o `.wgt` `-unsigned`), que a TV é Tizen 2.3+ (2015+) e que o DUID do certificado é o da própria TV. |
+| `install failed[118, -11] Author certificate not match` | Já existe um EmmanFlix instalado na TV assinado com outro certificado de autor. Desinstale o app na TV (Apps → EmmanFlix → Desinstalar/Excluir) e instale de novo. |
+| `install failed[118, -12] Invalid certificate chain` / `Check certificate error [-12]` | O certificado de distribuidor não inclui o DUID desta TV, ou o `.wgt` não foi assinado com o perfil certo. Confira o DUID (`sdb shell 0 getduid`), adicione-o ao perfil Samsung no Certificate Manager, assine de novo (`tz pack ...`) e instale. |
+| `Device is not registered` / `Non trusted certificate is used` | Mesma causa: o DUID da TV não está no certificado de distribuidor. Refaça o perfil Samsung com o DUID correto e re-assine. |
+| `sdb` ou `tz` não reconhecido | Chame pelo caminho completo (padrão `%USERPROFILE%\.tizen-extension-platform\server\sdktools\data\tools\sdb.exe` e `...\tizen-core\tz.exe`) ou acrescente essas pastas ao `PATH`. Se escolheu outro caminho de SDK na extensão (ou a versão instalada usar outra pasta), localize com `where /r "%USERPROFILE%" sdb.exe` e `where /r "%USERPROFILE%" tz.exe`. |
+| TV não aparece em `sdb devices` / instalação não conecta | TV e PC na mesma rede; Developer mode On com o IP do PC; TV reiniciada depois de ativar; aceite o pedido de depuração na TV; rode `sdb connect <IP da TV>:26101`. |
+| `tz pack` não encontra o perfil / `profiles.xml` | Confira o perfil no Certificate Manager (deixe-o ativo) ou informe o caminho do `profiles.xml` com `-p "<caminho>"`. |
+| Erro de permissão para instalar apps | No painel Tizen → Baseline Tools → **Device Manager**, com a TV conectada, use **Permit to install applications** (menu de contexto; necessário principalmente em certificados com DUID antigo `1.0#`). |
+| App instala mas fecha na hora / não abre | Confirme que instalou o `.wgt` assinado (não o `-unsigned`), que a TV é Tizen 2.3+ (2015+) e que o DUID do certificado é o da própria TV. |
 
 ## Primeiro uso
 
@@ -155,7 +171,8 @@ As teclas de mídia e Canal do controle Samsung só chegam ao app depois de regi
 
 ## Limitações e recomendações
 
-- **Validação sem TV física:** o app **não foi testado em uma TV Samsung real** (não havia TV, conta Samsung, certificado nem Tizen Studio/CLI neste PC). O que foi validado localmente: sintaxe/ES5 e CSS (varredura automática), integridade do pacote `.wgt` (o empacotador lê o zip de volta e compara todos os arquivos) e uma suíte E2E no Edge headless 1920×1080 com **mock do `webapis.avplay`/`tizen`** e API simulada (71/71 verificações, zero exceções). O comportamento real do AVPlay, a transparência da camada de vídeo, o HLS e as teclas do controle na TV precisam ser confirmados na instalação — por isso esta documentação traz o passo a passo de assinatura/instalação e a solução de problemas.
+- **Ferramentas atuais:** o app foi feito para o **Tizen SDK atual** (extensões de IDE — VS Code Extension for Tizen ou Visual Studio Tools for Tizen — que instalam e compartilham o **Baseline SDK**); o **Tizen Studio antigo (Eclipse) está obsoleto e não deve ser instalado nem usado**.
+- **Validação sem TV física:** o app **não foi testado em uma TV Samsung real** (não havia TV, conta Samsung, certificado nem Tizen SDK/CLI neste PC). O que foi validado localmente: sintaxe/ES5 e CSS (varredura automática), integridade do pacote `.wgt` (o empacotador lê o zip de volta e compara todos os arquivos) e uma suíte E2E no Edge headless 1920×1080 com **mock do `webapis.avplay`/`tizen`** e API simulada (71/71 verificações, zero exceções). O comportamento real do AVPlay, a transparência da camada de vídeo, o HLS e as teclas do controle na TV precisam ser confirmados na instalação — por isso esta documentação traz o passo a passo de assinatura/instalação e a solução de problemas.
 - **Pacote não assinado:** o `.wgt` entregue **não instala sozinho**; é obrigatório assinar com certificado Samsung vinculado ao DUID da TV (seção “Como instalar na TV”). Sem isso, a TV recusa o pacote.
 - **Tizen 2.3+ (TVs Samsung 2015 em diante):** o app usa ES5 estrito e CSS conservador para rodar do Tizen 2.3 aos modelos atuais. TVs muito antigas (Orsay/Smart Hub, anteriores ao Tizen) não são suportadas.
 - **A TV precisa de internet** e de acesso ao servidor configurado; o app não baixa vídeos para assistir offline.
@@ -171,10 +188,10 @@ As teclas de mídia e Canal do controle Samsung só chegam ao app depois de regi
 | Sintoma | O que verificar |
 | --- | --- |
 | “Sem conexão com o servidor do EmmanFlix” na abertura | Internet da TV; servidor em Ajustes (o padrão é `https://emmanflix.squareweb.app`); se apontou para o PC, use o IP da rede (`http://192.168.1.108:3000`) e libere a porta 3000 no firewall do Windows. |
-| TV não aceita o `.wgt` / erro de certificado | O arquivo precisa estar assinado (`[118, -11]` = desinstale o app antigo e reinstale; `[118, -12]` = DUID da TV fora do Distributor Certificate ou perfil errado). Refaça a assinatura no Tizen Studio e reinstale. |
-| `sdb connect` não conecta | TV e PC na mesma rede? Developer mode ativo com o **IP do PC** correto? TV reiniciada depois de ativar? Aceitou o pedido de permissão de depuração na TV? |
-| `tizen install` não acha o dispositivo | Use o nome exato de `sdb devices` em `-t`; rode `sdb connect <IP da TV>` de novo; com certificado Samsung, rode `tizen install-permit -t "NOME_DA_TV"` (ou libere pelo Device Manager). |
-| App aparece na lista mas não abre | Confirme que instalou o `.wgt` assinado (não o `-unsigned`), TV Tizen 2.3+ e tente abrir pelo controle ou `tizen run -p EmmanFlix1.EmmanFlix -t "NOME_DA_TV"`. |
+| TV não aceita o `.wgt` / erro de certificado | O arquivo precisa estar assinado (`[118, -11]` = desinstale o app antigo e reinstale; `[118, -12]` = DUID da TV fora do certificado de distribuidor ou perfil errado). Refaça o perfil/assinatura com o Certificate Manager + `tz pack` e reinstale. |
+| `sdb connect` não conecta | TV e PC na mesma rede? Developer mode ativo com o **IP do PC** correto? TV reiniciada depois de ativar? Aceitou o pedido de permissão de depuração na TV? Use `sdb connect <IP da TV>:26101`. |
+| `tz install` não acha o dispositivo | Confira o serial em `sdb devices` e use-o em `-e` (formato `<IP>:26101`); rode `sdb connect <IP da TV>:26101` de novo; se a TV recusar permissão, use **Permit to install applications** no Device Manager. |
+| App aparece na lista mas não abre | Confirme que instalou o `.wgt` assinado (não o `-unsigned`) e que a TV é Tizen 2.3+; se persistir, desinstale e reinstale o `.wgt` assinado. |
 | Tela preta com áudio ou só aparece o OSD | Codec incompatível com o AVPlay: use **Forçar transcodificação (H.264)** ou escolha fonte MP4/H.264 com mais seeds. Se o vídeo aparece mas a interface não some, relate o modelo da TV e o firmware. |
 | MKV não carrega / “Reprodução interrompida” cedo | O fim prematuro não é marcado como concluído: no direto o app cai sozinho para HLS remux; no HLS use **Forçar transcodificação (H.264)**, **Tentar novamente** ou outra fonte. |
 | “Formato … não suportado” / HLS não inicia | O servidor está sem ffmpeg. Rode `npm.cmd install` no projeto (baixa o `ffmpeg-static`) ou use uma fonte MP4/MKV direta. |
@@ -195,7 +212,7 @@ O script `tizen/package-tv.mjs` (Node puro, sem dependências) lê `tizen/app/co
 
 - Para mudar a versão, altere `version="x.y.z"` no `<widget>` de `tizen/app/config.xml` (e `TV.APP_VERSION` em `tizen/app/js/util.js`, se quiser o mesmo número na tela de Ajustes) e rode o script de novo; o nome do arquivo acompanha a versão.
 - O ícone `tizen/app/icon.png` (117×117) pode ser regerado com `powershell -NoProfile -ExecutionPolicy Bypass -File tizen\tools\make-icons.ps1` (System.Drawing).
-- Depois de recompilar, assine de novo a pasta `tizen\build\wgt\` com `tizen package -t wgt -s <perfil> -o <saida> -- "C:\Users\emmanuel\cinelivre\tizen\build\wgt"` antes de instalar na TV.
+- Depois de recompilar, assine o `.wgt` de novo (com `tz pack -t wgt -s <perfil> -b "C:\Users\emmanuel\cinelivre\EmmanFlix-TV-<versao>-unsigned.wgt" -o "C:\Users\emmanuel\cinelivre\tizen\build\EmmanFlix-TV-<versao>.wgt"` ou pela interface, com **Tizen TV: Build Signed Package** na pasta `tizen\build\wgt`) antes de instalar na TV.
 
 ## Estrutura do app
 
@@ -241,4 +258,4 @@ tizen/
   - **Série e episódios:** título “Serie Teste · T01 E01 · Piloto”; Canal ▼ no primeiro episódio só avisa (não fecha); Canal ▲ fecha o player e abre o picker do próximo episódio (T01 E02) com foco na fonte; o picker pede `/api/stream` do episódio 2; torrent antigo é removido ao trocar; OK no picker toca o episódio 2 no AVPlay; fim do último episódio mostra “Você terminou esta série!” e salva `finished`; volta à home sem overlays.
   - **Saída:** 10009 na raiz abre “Sair do EmmanFlix?” com foco em Cancelar; Cancelar não encerra; seta direita + OK em Sair chama `tizen.application.getCurrentApplication().exit()`.
   - **Sem AVPlay (`?noav=1`):** `TV.Media.available()` falso, `create()` devolve o próprio `<video>`, `<object>` fica com `display: none`; o player usa `<video>` visível, sem `av-player-on` e com body escuro normal; fecha normalmente.
-- **Pendente:** assinatura com certificado Samsung, instalação e uso em **TV Samsung física** — não havia TV, conta Samsung, certificado nem Tizen Studio/CLI neste PC. O AVPlay real (decodificação, transparência do plano de vídeo, HLS e teclas do controle) só pode ser confirmado na TV; o código segue as APIs documentadas do Tizen/AVPlay (`webapis.avplay`, `tizen.tvinputdevice`, `tizen.application`) e foi validado com mock fiel à máquina de estados.
+- **Pendente:** assinatura com certificado Samsung, instalação e uso em **TV Samsung física** — não havia TV, conta Samsung, certificado nem Tizen SDK/CLI neste PC. O AVPlay real (decodificação, transparência do plano de vídeo, HLS e teclas do controle) só pode ser confirmado na TV; o código segue as APIs documentadas do Tizen/AVPlay (`webapis.avplay`, `tizen.tvinputdevice`, `tizen.application`) e foi validado com mock fiel à máquina de estados.

@@ -2,14 +2,19 @@
 // Empacota o app Samsung/Tizen do EmmanFlix em um .wgt (zip) usando apenas
 // módulos nativos do Node. O .wgt gerado aqui é ESTRUTURAL (não assinado):
 // a TV Samsung só instala pacotes assinados com um certificado Samsung
-// (perfil criado no Tizen Studio / Certificate Manager, com o DUID da TV).
-// O pacote serve para conferir o conteúdo e para assinar/depois instalar:
+// (perfil Samsung criado no Certificate Manager do Tizen SDK atual, com o
+// DUID da TV). O Tizen Studio antigo (IDE Eclipse) está obsoleto e não deve
+// ser usado: o desenvolvimento atual usa a extensão Tizen para VS Code (ou
+// Visual Studio Tools for Tizen), que instala o Baseline SDK com o CLI
+// Tizen-Core (tz.exe) e o SDB (sdb.exe). O pacote serve para conferir o
+// conteúdo e para assinar/depois instalar:
 //
-//   tizen package -t wgt -s <perfil> -o ./out -- <pasta descompactada>
+//   tz.exe pack -t wgt -s <perfil> -b <unsigned.wgt> -o <assinado.wgt>
+//   tz.exe install -e "<IP_DA_TV>:26101" -p <assinado.wgt>
 //
 // Uso:  node tizen/package-tv.mjs [--no-copy]
 // Saída: tizen/build/EmmanFlix-TV-<versao>-unsigned.wgt
-//        tizen/build/wgt/  (pasta pronta para assinar com o tizen CLI)
+//        tizen/build/wgt/  (pasta pronta para a extensão Tizen TV assinar)
 // Cópias: <repo>/EmmanFlix-TV-<versao>-unsigned.wgt, <repo>/EmmanFlix-TV-unsigned.wgt
 //         e Desktop/EmmanFlix-TV-unsigned.wgt (quando a pasta existir).
 
@@ -280,7 +285,8 @@ fs.mkdirSync(buildDir, { recursive: true })
 const outPath = path.join(buildDir, wgtName)
 fs.writeFileSync(outPath, wgt)
 
-// Pasta descompactada pronta para o tizen CLI assinar.
+// Pasta descompactada pronta para assinar pela interface (extensão Tizen TV:
+// "Tizen TV: Build Signed Package") ou para conferir o conteúdo.
 fs.rmSync(stageDir, { recursive: true, force: true })
 for (const f of appFiles) {
   const target = path.join(stageDir, ...f.rel.split('/'))
@@ -318,9 +324,11 @@ console.log(`WGT (não assinado) gerado: ${outPath}`)
 console.log(`  pacote: ${tizenApp.package}  app: ${tizenApp.id}  versão: ${version}`)
 console.log(`  ícone: ${iconSize.width}x${iconSize.height}  arquivos: ${parsed.length}  tamanho: ${wgt.length} bytes (${Math.ceil(wgt.length / 1024)} KB)`)
 console.log(`  SHA-256: ${sha256}`)
-console.log(`  pasta para assinar: ${stageDir}`)
-console.log('  assinatura (Tizen Studio/CLI com certificado Samsung):')
-console.log(`    tizen package -t wgt -s <perfil> -o <saida> -- "${stageDir}"`)
+console.log(`  pasta para assinar (interface): ${stageDir}`)
+console.log('  assinatura (Tizen SDK atual: extensão Tizen p/ VS Code + Baseline SDK, perfil Samsung):')
+console.log(`    tz.exe pack -t wgt -s <perfil> -b "${outPath}" -o "${path.join(buildDir, `EmmanFlix-TV-${version}.wgt`)}"`)
+console.log(`    tz.exe install -e "<IP_DA_TV>:26101" -p "${path.join(buildDir, `EmmanFlix-TV-${version}.wgt`)}"`)
+console.log('    (tz.exe/sdb.exe ficam em %USERPROFILE%\\.tizen-extension-platform\\server\\sdktools\\data\\tools\\)')
 
 if (!noCopy) {
   const targets = [
