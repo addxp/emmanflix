@@ -162,16 +162,18 @@
     if (!state.route) return
     if (overrides) state.route = { name: state.route.name, params: util.extend({}, state.route.params || {}, overrides) }
     if (state.boot && state.boot.error) {
-      loadBoot(function () { renderRoute(true) })
+      loadBoot(function () { renderRoute(false) })
       return
     }
-    renderRoute(true)
+    renderRoute(false)
   }
 
   function back () {
     if (state.history.length) {
       state.route = state.history.pop()
-      renderRoute()
+      // "restoring": as telas podem devolver rolagem, filtros e foco de onde
+      // o usuário saiu (ex.: voltar dos detalhes para o meio de uma grade).
+      renderRoute(true)
       return
     }
     UI.confirm({
@@ -214,7 +216,7 @@
     Nav.focusByKey('error:retry', container)
   }
 
-  function renderRoute (isRefresh) {
+  function renderRoute (restoring) {
     if (!state.route) return
     var token = ++state.token
     runCleanups()
@@ -228,6 +230,7 @@
     var ctx = {
       token: token,
       routeName: route.name,
+      restoring: !!restoring,
       isStale: function () { return token !== state.token },
       onCleanup: function (fn) { if (typeof fn === 'function') cleanups.push(fn) },
       navigate: navigate,

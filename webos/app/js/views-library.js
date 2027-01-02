@@ -6,6 +6,8 @@
   var util = TV.util, UI = TV.UI, Api = TV.Api, Store = TV.store, Nav = TV.Nav
   var esc = util.esc
 
+  var memory = null
+
   function openContinue (entry) {
     var media = { type: entry.type, id: entry.id, name: entry.name, poster: entry.poster || '', background: entry.background || '' }
     var episode = entry.type === 'series' && entry.season !== null && entry.season !== undefined && entry.episodeId
@@ -15,6 +17,8 @@
   }
 
   function render (container, params, ctx) {
+    var restore = ctx.restoring && memory ? memory : null
+    memory = null
     var cont = Store.continueWatching()
     var list = Store.getList()
 
@@ -107,13 +111,35 @@
       else if (nav === 'series') ctx.navigate({ name: 'series', params: { sort: 'popular' } })
     })
 
-    if (cont.length) Nav.focusByKey('library:play:0', container)
-    else if (list.length) {
-      var firstCard = container.querySelector('.card')
-      if (firstCard) Nav.focus(firstCard, true)
-    } else {
+    ctx.onCleanup(function () {
+      var f = Nav.getFocus()
+      memory = {
+        scrollY: root.pageYOffset || document.documentElement.scrollTop || 0,
+        focusKey: f && container.contains(f) ? Nav.getFocusKey() : ''
+      }
+    })
+
+    function focusDefault () {
+      if (cont.length) { Nav.focusByKey('library:play:0', container, true); return }
+      if (list.length) {
+        var firstCard = container.querySelector('.card')
+        if (firstCard) { Nav.focus(firstCard, true); return }
+      }
       var firstAction = container.querySelector('.empty-actions .focusable')
       if (firstAction) Nav.focus(firstAction, true)
+    }
+
+    if (restore) {
+      var savedY = Math.max(0, Number(restore.scrollY) || 0)
+      if (savedY) { try { root.scrollTo(0, savedY) } catch (e) { /* ignora */ } }
+      var restored = false
+      if (restore.focusKey) {
+        var el = util.byFocusKey(container, restore.focusKey)
+        if (el && Nav.focus(el, false, true)) restored = true
+      }
+      if (!restored) focusDefault()
+    } else {
+      focusDefault()
     }
   }
 

@@ -20,6 +20,7 @@
   var slowTimer = null
   var hideTimer = null
   var nextTimer = null
+  var osdTimer = null
 
   function clearTimers () {
     clearTimeout(pollTimer); pollTimer = null
@@ -29,6 +30,7 @@
     clearTimeout(softTimer); softTimer = null
     clearTimeout(hideTimer); hideTimer = null
     clearInterval(nextTimer); nextTimer = null
+    clearTimeout(osdTimer); osdTimer = null
   }
 
   function readSavedVolume () {
@@ -84,7 +86,7 @@
     if (!s || state !== s) return
     var box = s.ui.status
     var statusHidden = !box || util.hasClass(box, 'hidden')
-    var show = Boolean(s.video.paused) && !s.video.ended && statusHidden && !s.failed && !s.finished
+    var show = Boolean(s.video.paused) && !s.video.ended && statusHidden && !s.failed && !s.finished && !s.menuOpen
     if (show) util.addClass(s.overlay, 'show-paused')
     else util.removeClass(s.overlay, 'show-paused')
   }
@@ -94,8 +96,19 @@
     util.removeClass(s.overlay, 'hide-ui')
     clearTimeout(hideTimer)
     hideTimer = setTimeout(function () {
-      if (state === s && !s.video.paused && !s.finished && !s.failed) util.addClass(s.overlay, 'hide-ui')
+      if (state === s && !s.video.paused && !s.finished && !s.failed && !s.menuOpen) util.addClass(s.overlay, 'hide-ui')
     }, HIDE_UI_MS)
+  }
+
+  // Aviso rápido no centro superior do player (ex.: "+10 s · 12:34").
+  function showOsd (s, text) {
+    if (!s || state !== s || !s.ui || !s.ui.osd) return
+    s.ui.osd.textContent = text
+    util.removeClass(s.ui.osd, 'hidden')
+    clearTimeout(osdTimer)
+    osdTimer = setTimeout(function () {
+      if (state === s && s.ui && s.ui.osd) util.addClass(s.ui.osd, 'hidden')
+    }, 1400)
   }
 
   function updateModeBadge (s) {
@@ -124,6 +137,7 @@
     if (!s || state !== s) return
     opts = opts || {}
     var box = s.ui.status
+    if (s.menuOpen) closeMenu(s)
     if (s.statusHasActions) Nav.blur()
     var actions = opts.actions || []
     var stats = opts.stats || []
@@ -257,9 +271,23 @@
     return candidates.length ? candidates[0].v : null
   }
 
+  function findPreviousEpisode (videos, current) {
+    if (!current) return null
+    var cs = Number(current.season), ce = Number(current.episode)
+    var candidates = []
+    for (var i = 0; i < videos.length; i++) {
+      var v = videos[i]
+      if (!v || !(Number(v.episode) > 0)) continue
+      var s = Number(v.season), e = Number(v.episode)
+      if (s < cs || (s === cs && e < ce)) candidates.push({ v: v, s: s, e: e })
+    }
+    candidates.sort(function (a, b) { return b.s - a.s || b.e - a.e })
+    return candidates.length ? candidates[0].v : null
+  }
+
   function updateEpisodeNav (s) {
     var videos = normalizedVideos(s)
-    s.prevEp = null
+    s.prevEp = findPreviousEpisode(videos, s.episode)
     s.nextEp = findNextEpisode(videos, s.episode)
   }
 
@@ -426,11 +454,116 @@
     var v = s.video
     if (!isFinite(v.duration) || v.duration <= 0) {
       if (isHlsMode(s)) UI.toast('Busca por tempo indisponível no modo HLS. Use uma fonte direta para avançar ou voltar.')
-      return
+      return false
     }
     var target = Math.max(0, Math.min(v.duration - 0.25, (isFinite(v.currentTime) ? v.currentTime : 0) + delta))
     try { v.currentTime = target } catch (e) {}
     updateTimeUi(s)
+    return true
+  }
+
+  // -------------------------------------------------------------------------
+  // Menu de reprodução (▲/▼): controle remoto navega pelos botões
+  // -------------------------------------------------------------------------
+
+  function subtitleMenuLabel (s) {
+    if (!s.subTracks || !s.subTracks.length) return 'Legendas (nenhuma)'
+    if (s.subIndex < 0) return 'Legendas: desligada'
+    var e = s.subTracks[s.subIndex]
+    if (!e) return 'Legendas: desligada'
+    return 'Legendas: ' + e.label + (e.status === 'loading' ? ' (carregando…)' : (e.status === 'error' ? ' (indisponível)' : ''))
+  }
+
+  function menuItems (s) {
+    var paused = s.video.paused || s.video.ended
+    var items = [
+      { id: 'play', label: paused ? 'Continuar' : 'Pausar', primary: true },
+      { id: 'back', label: 'Voltar 10 s' },
+      { id: 'fwd', label: 'Avançar 10 s' },
+      { id: 'subs', label: subtitleMenuLabel(s) }
+    ]
+    if (s.prevEp) items.push({ id: 'prev', label: 'Episódio anterior' })
+    if (s.nextEp) items.push({ id: 'next', label: 'Próximo episódio' })
+    items.push({ id: 'source', label: 'Trocar fonte' })
+    items.push({ id: 'close', label: 'Sair do player' })
+    return items
+  }
+
+  function renderMenu (s, focusId) {
+    var host = s.ui && s.ui.menu
+    if (!host) return
+    var items = menuItems(s)
+    var html = '<p class="player-menu-title">Controles da reprodução</p><div class="player-menu-grid">'
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i]
+      html += '<button type="button" class="btn btn-sm btn-' + (it.primary ? 'primary' : 'glass') + ' focusable" data-menu="' + it.id + '" data-focus-key="player:menu:' + it.id + '">' + esc(it.label) + '</button>'
+    }
+    html += '</div>'
+    host.innerHTML = html
+    if (focusId) {
+      var btn = host.querySelector('[data-menu="' + focusId + '"]')
+      if (btn) Nav.focus(btn, true)
+    }
+  }
+
+  function openMenu (s) {
+    if (!s || state !== s || s.failed || s.finished || s.statusHasActions) return
+    if (!s.ui || !s.ui.menu) return
+    // Enquanto uma tela de carregamento/aviso está visível, o menu não abre.
+    if (s.ui.status && !util.hasClass(s.ui.status, 'hidden')) return
+    s.menuOpen = true
+    util.removeClass(s.overlay, 'hide-ui')
+    clearTimeout(hideTimer)
+    util.removeClass(s.ui.menu, 'hidden')
+    renderMenu(s, 'play')
+    refreshPaused(s)
+    wake(s)
+  }
+
+  function closeMenu (s) {
+    if (!s || !s.menuOpen) return
+    s.menuOpen = false
+    Nav.blur()
+    if (s.ui && s.ui.menu) util.addClass(s.ui.menu, 'hidden')
+    if (state === s) {
+      refreshPaused(s)
+      wake(s)
+    }
+  }
+
+  function handleMenuAction (s, id) {
+    if (!s || state !== s) return
+    if (id === 'play') {
+      closeMenu(s)
+      togglePlay(s)
+      wake(s)
+      return
+    }
+    if (id === 'back' || id === 'fwd') {
+      var delta = id === 'back' ? -10 : 10
+      if (seekBy(s, delta)) {
+        closeMenu(s)
+        showOsd(s, (delta < 0 ? '−10 s' : '+10 s') + ' · ' + util.fmtTime(s.video.currentTime))
+        wake(s)
+      }
+      return
+    }
+    if (id === 'subs') {
+      cycleSubtitle(s)
+      renderMenu(s, 'subs')
+      wake(s)
+      return
+    }
+    if (id === 'prev') {
+      if (s.prevEp) goToEpisode(s, s.prevEp)
+      return
+    }
+    if (id === 'next') {
+      if (s.nextEp) goToEpisode(s, s.nextEp)
+      return
+    }
+    if (id === 'source') { switchSource(s); return }
+    if (id === 'close') { closePlayer(); return }
   }
 
   function ffmpegAvailable (s) {
@@ -984,25 +1117,56 @@
   // Teclas do controle remoto
   // -------------------------------------------------------------------------
 
+  function episodeStep (s, dir) {
+    if (!s || s.media.type !== 'series') return
+    var target = dir > 0 ? s.nextEp : s.prevEp
+    if (target) { goToEpisode(s, target); return }
+    if (dir > 0) UI.toast('Este é o último episódio disponível.')
+    else UI.toast('Este é o primeiro episódio disponível.')
+  }
+
+  function seekQuick (s, delta) {
+    if (!seekBy(s, delta)) return
+    showOsd(s, (delta < 0 ? '−10 s' : '+10 s') + ' · ' + util.fmtTime(s.video.currentTime))
+    wake(s)
+  }
+
   function onLayerKey (e, code) {
     if (!state) return false
     var s = state
-    if (code === 461 || code === 27) { closePlayer(); return true }
-    // Com ações visíveis, o D-pad e o OK navegam/acionam os botões pelo Nav.
+    var isArrow = code >= 37 && code <= 40
+    // Com ações visíveis (erro/fim), o D-pad e o OK navegam/acionam os botões
+    // pelo Nav; Voltar fecha o player.
     if (s.statusHasActions) {
-      if ((code >= 37 && code <= 40) || code === 13) return false
+      if (code === 461 || code === 27) { closePlayer(); return true }
+      if (isArrow || code === 13) return false
       return true
     }
+    // Menu de reprodução aberto: D-pad e OK navegam pelos botões pelo Nav;
+    // Voltar fecha apenas o menu (sem encerrar o vídeo).
+    if (s.menuOpen) {
+      if (code === 461 || code === 27) { closeMenu(s); return true }
+      if (isArrow || code === 13) return false
+      if (code === 33) { closeMenu(s); episodeStep(s, 1); return true }
+      if (code === 34) { closeMenu(s); episodeStep(s, -1); return true }
+      if (code === 19 || code === 415) { closeMenu(s); togglePlay(s); wake(s); return true }
+      if (code === 412) { handleMenuAction(s, 'back'); return true }
+      if (code === 417) { handleMenuAction(s, 'fwd'); return true }
+      return true
+    }
+    if (code === 461 || code === 27) { closePlayer(); return true }
     if (code === 13 || code === 32) { togglePlay(s); wake(s); return true }
-    if (code === 37) { seekBy(s, -10); wake(s); return true }
-    if (code === 39) { seekBy(s, 10); wake(s); return true }
-    if (code === 38) { cycleSubtitle(s); wake(s); return true }
-    if (code === 40) {
-      if (s.nextEp) goToEpisode(s, s.nextEp)
-      else if (s.media.type === 'series') UI.toast('Este é o último episódio disponível.')
-      wake(s)
-      return true
-    }
+    // 37/39 = setas; 412/417 = retroceder/avançar do controle (media keys)
+    if (code === 37 || code === 412) { seekQuick(s, -10); return true }
+    if (code === 39 || code === 417) { seekQuick(s, 10); return true }
+    // Cima/baixo abrem o menu de reprodução (controles, legendas, episódios,
+    // trocar fonte, sair). Nada destrutivo acontece com um toque acidental.
+    if (code === 38 || code === 40) { openMenu(s); return true }
+    // 415 = Play, 19 = Pause no controle remoto
+    if (code === 19 || code === 415) { togglePlay(s); wake(s); return true }
+    // 33/34 = Canal ▲/▼: próximo / episódio anterior nas séries
+    if (code === 33) { episodeStep(s, 1); wake(s); return true }
+    if (code === 34) { episodeStep(s, -1); wake(s); return true }
     return true
   }
 
@@ -1054,10 +1218,12 @@
           '<span class="player-spacer"></span>' +
           '<span class="player-badge" id="playerModeBadge">Direto</span>' +
           '<span class="player-badge" id="playerSubBadge">Legenda: desligada</span>' +
-          '<span class="player-hint"><b>OK</b> pausar · <b>◀ ▶</b> 10s · <b>▲</b> legendas' + (opts.media.type === 'series' && episode ? ' · <b>▼</b> próximo' : '') + '</span>' +
+          '<span class="player-hint"><b>OK</b> pausar · <b>◀ ▶</b> 10s · <b>▲▼</b> menu' + (opts.media.type === 'series' && episode ? ' · <b>Canal ▲▼</b> episódio' : '') + '</span>' +
         '</div>' +
       '</div>' +
       '<div class="player-paused">' + UI.icon('play') + '</div>' +
+      '<div class="player-osd hidden" id="playerOsd"></div>' +
+      '<div class="player-menu hidden" id="playerMenu"></div>' +
       '<div class="player-status hidden" id="playerStatus"></div>'
     ;(document.getElementById('tvOverlayRoot') || document.body).appendChild(overlay)
 
@@ -1096,10 +1262,13 @@
       prevEp: null,
       nextEp: null,
       statusHasActions: false,
+      menuOpen: false,
       softVisible: false,
       closed: false,
       ui: {
         status: overlay.querySelector('#playerStatus'),
+        menu: overlay.querySelector('#playerMenu'),
+        osd: overlay.querySelector('#playerOsd'),
         fill: overlay.querySelector('#playerFill'),
         buf: overlay.querySelector('#playerBuf'),
         thumb: overlay.querySelector('#playerThumb'),
@@ -1110,6 +1279,12 @@
       }
     }
     state = s
+
+    s.ui.menu.addEventListener('click', function (e) {
+      var btn = util.closestWithAttr(e.target, 'data-menu')
+      if (!btn || state !== s) return
+      handleMenuAction(s, btn.getAttribute('data-menu'))
+    })
 
     var initialVolume = readSavedVolume()
     try { video.volume = initialVolume; video.muted = false } catch (e) {}

@@ -6,10 +6,14 @@
   var util = TV.util, UI = TV.UI, Api = TV.Api, Nav = TV.Nav
   var esc = util.esc
 
+  var memory = null
+
   function render (container, params, ctx) {
     var q = params && params.q ? String(params.q).replace(/^\s+|\s+$/g, '') : ''
-    var results = []
-    var activeTab = 'all'
+    var restore = ctx.restoring && memory && memory.q === q && memory.results && memory.results.length ? memory : null
+    memory = null
+    var results = restore ? restore.results.slice() : []
+    var activeTab = restore ? (restore.activeTab || 'all') : 'all'
 
     container.innerHTML =
       '<div class="page search-page">' +
@@ -128,6 +132,31 @@
         }
         renderResults('first')
       })
+    }
+
+    ctx.onCleanup(function () {
+      var f = Nav.getFocus()
+      memory = {
+        q: q,
+        activeTab: activeTab,
+        results: results.slice(),
+        scrollY: root.pageYOffset || document.documentElement.scrollTop || 0,
+        focusKey: f && container.contains(f) ? Nav.getFocusKey() : ''
+      }
+    })
+
+    if (restore) {
+      subEl.innerHTML = '<b>' + results.length + '</b> ' + (results.length === 1 ? 'título encontrado' : 'títulos encontrados') + ' para <b>“' + esc(q) + '”</b>.'
+      renderResults(null)
+      var savedY = Math.max(0, Number(restore.scrollY) || 0)
+      if (savedY) { try { root.scrollTo(0, savedY) } catch (e) { /* ignora */ } }
+      var restored = false
+      if (restore.focusKey) {
+        var fEl = util.byFocusKey(container, restore.focusKey)
+        if (fEl && Nav.focus(fEl, false, true)) restored = true
+      }
+      if (!restored) Nav.focusByKey('search:box', container, true)
+      return
     }
 
     if (!q) {

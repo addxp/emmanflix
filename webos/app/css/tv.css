@@ -184,7 +184,7 @@ h1, h2, h3, h4, p, dl, dd, dt { margin-top: 0; }
 /* ---------- Rolagem horizontal e fileiras ---------- */
 .hscroll { display: flex; flex-wrap: nowrap; overflow-x: hidden; overflow-y: hidden; padding: 14px 60px 20px 60px; }
 .tabs-row { display: flex; flex-wrap: nowrap; overflow-x: hidden; overflow-y: hidden; padding: 10px 60px 12px 60px; }
-.fchips { display: flex; flex-wrap: nowrap; overflow-x: hidden; overflow-y: hidden; padding: 8px 4px 12px 4px; }
+.fchips { display: flex; flex-wrap: nowrap; overflow-x: hidden; overflow-y: hidden; padding: 8px 8px 12px 8px; }
 
 .section { margin-bottom: 6px; }
 .section-head { display: flex; align-items: baseline; padding: 0; margin: 8px 0 0 0; }
@@ -414,7 +414,7 @@ h1, h2, h3, h4, p, dl, dd, dt { margin-top: 0; }
 .catalog-toolbar { margin-top: 4px; margin-bottom: 2px; }
 .toolbar-row { display: flex; align-items: center; padding-left: 60px; margin-top: 2px; }
 .toolbar-label { flex: 0 0 150px; width: 150px; color: #8f929c; font-size: 14px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; }
-.toolbar-row .tabs-row { flex: 1; padding: 10px 60px 12px 0; }
+.toolbar-row .tabs-row { flex: 1; padding: 10px 60px 12px 12px; margin-left: -12px; }
 .load-more { text-align: center; padding: 6px 60px 70px 60px; }
 .end-note { color: #6f727d; font-size: 17px; font-weight: 600; }
 
@@ -790,7 +790,7 @@ h1, h2, h3, h4, p, dl, dd, dt { margin-top: 0; }
 .episodes-title-wrap { margin-right: auto; display: flex; align-items: baseline; flex-wrap: wrap; }
 .episodes-head h2 { margin: 0; font-size: 28px; font-weight: 800; }
 .episodes-head .hint { color: #8f929c; font-size: 16px; font-weight: 600; margin-left: 14px; }
-.season-tabs { display: flex; flex-wrap: nowrap; overflow-x: hidden; overflow-y: hidden; max-width: 56%; padding: 8px 6px 10px 16px; }
+.season-tabs { display: flex; flex-wrap: nowrap; overflow-x: hidden; overflow-y: hidden; max-width: 56%; padding: 8px 12px 10px 16px; }
 .season-tab { flex: 0 0 auto; height: 42px; padding: 0 18px; margin-left: 8px; border: 0; border-radius: 21px; background: #19191f; color: #c5c8d0; font-size: 16px; font-weight: 700; white-space: nowrap; }
 .season-tab.active { background: #ef3b43; color: #fff; }
 .season-tab.focused { background: #2a2a35; color: #fff; box-shadow: 0 0 0 3px #fff, 0 0 0 6px #ef3b43; }
@@ -830,7 +830,7 @@ h1, h2, h3, h4, p, dl, dd, dt { margin-top: 0; }
 .ep-empty { margin-top: 8px; padding: 20px 22px; border-radius: 12px; background: #131317; color: #a3a6b0; font-size: 18px; line-height: 1.5; }
 .similar-section { margin-top: 14px; }
 .detail-inner .similar-section .section-head { padding: 0; }
-.detail-inner .similar-section .hscroll { padding-left: 0; padding-right: 0; }
+.detail-inner .similar-section .hscroll { padding-left: 14px; padding-right: 14px; margin-left: -14px; margin-right: -14px; }
 
 /* ---------- Player ---------- */
 .player {
@@ -924,3 +924,47 @@ h1, h2, h3, h4, p, dl, dd, dt { margin-top: 0; }
 .player-status .stats span { display: inline-block; margin: 4px 5px; padding: 5px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.1); color: #d6d8de; font-size: 15px; font-weight: 700; white-space: nowrap; }
 .player-status .actions { margin-top: 22px; display: flex; justify-content: center; align-items: center; flex-wrap: wrap; }
 .player-status .actions .btn { margin: 6px 8px; }
+
+/* Menu de reprodução (▲/▼) e aviso rápido de busca (+/−10 s) */
+.player-menu {
+  position: absolute;
+  left: 50%;
+  bottom: 196px;
+  z-index: 14;
+  width: 1180px;
+  max-width: 92%;
+  padding: 20px 26px 18px 26px;
+  border-radius: 18px;
+  background: rgba(12, 12, 16, 0.94);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  transform: translateX(-50%);
+  -webkit-transform: translateX(-50%);
+}
+.player-menu-title {
+  margin: 0 0 12px 0;
+  text-align: center;
+  color: #c7c9d1;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.player-menu-grid { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; }
+.player-menu .btn { margin: 6px 7px; min-width: 236px; max-width: 100%; }
+.player-osd {
+  position: absolute;
+  left: 50%;
+  top: 14%;
+  z-index: 16;
+  padding: 12px 28px;
+  border-radius: 12px;
+  background: rgba(8, 8, 12, 0.8);
+  color: #fff;
+  font-size: 26px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  transform: translateX(-50%);
+  -webkit-transform: translateX(-50%);
+  pointer-events: none;
+}

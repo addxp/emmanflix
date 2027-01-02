@@ -12,6 +12,11 @@
     { id: 'rating', label: 'Mais bem avaliados', catalogId: 'imdbRating', filterLabel: 'Gênero' }
   ]
 
+  // Estado por tipo (filmes/séries) guardado ao sair da tela: ao voltar dos
+  // detalhes pelo "Voltar", ordenação, filtro, itens, rolagem e foco retornam
+  // exatamente de onde estavam (sem recarregar a primeira página).
+  var memory = {}
+
   function skeletonCards (count) {
     var out = ''
     for (var i = 0; i < count; i++) {
@@ -47,13 +52,32 @@
     var initialDef = availableSorts.filter(function (d) { return d.id === params.sort })[0] || availableSorts[0]
     var initialInfo = TV.App.catalogFor(type, initialDef.catalogId)
     var initialFilters = TV.App.filterOptionsFor(initialInfo)
-    var state = {
-      sort: initialDef.id,
-      filter: initialFilters.indexOf(params.genre) >= 0 ? params.genre : '',
-      items: [],
-      loading: false,
-      done: false
+
+    var saved = ctx.restoring && memory[type] ? memory[type] : null
+    memory[type] = null
+    var useSaved = false
+    if (saved && saved.items && saved.items.length) {
+      for (var sd = 0; sd < availableSorts.length; sd++) {
+        if (availableSorts[sd].id === saved.sort) { useSaved = true; break }
+      }
     }
+    var state = {
+      sort: useSaved ? saved.sort : initialDef.id,
+      filter: useSaved ? (saved.filter || '') : (initialFilters.indexOf(params.genre) >= 0 ? params.genre : ''),
+      items: useSaved ? saved.items.slice() : [],
+      loading: false,
+      done: useSaved ? !!saved.done : false
+    }
+    ctx.onCleanup(function () {
+      memory[type] = {
+        sort: state.sort,
+        filter: state.filter,
+        items: state.items.slice(),
+        done: state.done,
+        scrollY: root.pageYOffset || document.documentElement.scrollTop || 0,
+        focusKey: Nav.getFocusKey() || ''
+      }
+    })
 
     // "Continuar assistindo" também no topo de Filmes/Séries (só o que é do tipo da tela).
     var cont = Store.continueWatching().filter(function (e) { return e.type === type })
@@ -271,8 +295,27 @@
 
     renderSortTabs()
     renderFilterTabs()
-    Nav.focusByKey('catalog:sort:' + state.sort, container)
-    loadPage(true, 'first')
+    if (useSaved) {
+      // Volta exatamente para a grade/filtro/rolagem de antes de abrir os detalhes.
+      renderGrid(false, 0)
+      updateSub()
+      renderMore()
+      var savedY = Math.max(0, Number(saved.scrollY) || 0)
+      if (savedY) { try { root.scrollTo(0, savedY) } catch (e) { /* ignora */ } }
+      var restored = false
+      if (saved.focusKey) {
+        var fEl = util.byFocusKey(container, saved.focusKey)
+        if (fEl && Nav.focus(fEl, false, true)) restored = true
+      }
+      if (!restored) {
+        var firstCard = gridEl.querySelector('.card')
+        if (firstCard) Nav.focus(firstCard, true)
+        else Nav.focusByKey('catalog:sort:' + state.sort, container, true)
+      }
+    } else {
+      Nav.focusByKey('catalog:sort:' + state.sort, container)
+      loadPage(true, 'first')
+    }
   }
 
   TV.Views = TV.Views || {}

@@ -177,7 +177,7 @@
       '<div class="kb-panel">' +
         '<div class="kb-head"><span class="eyebrow">' + esc(opts.eyebrow || 'Digite com o controle') + '</span><h3>' + esc(opts.title || '') + '</h3></div>' +
         '<div class="kb-preview" id="kbPreview"></div>' +
-        (opts.hint ? '<p class="kb-hint">' + esc(opts.hint) + '</p>' : '') +
+        '<p class="kb-hint">' + esc(opts.hint || 'Setas: escolher tecla · OK: digitar · Voltar: fechar sem alterar') + '</p>' +
         '<div class="kb-keys" id="kbKeys"></div>' +
       '</div>'
     ;(document.getElementById('tvOverlayRoot') || document.body).appendChild(overlay)
@@ -232,14 +232,15 @@
         symbols = true
         renderKeys()
         refreshPreview()
-        TV.Nav.focusByKey('kb:sym', overlay)
+        // O botão alterna de "?123" (kb:sym) para "ABC" (kb:abc).
+        TV.Nav.focusByKey('kb:abc', overlay, true)
         return
       }
       if (k === 'abc') {
         symbols = false
         renderKeys()
         refreshPreview()
-        TV.Nav.focusByKey('kb:abc', overlay)
+        TV.Nav.focusByKey('kb:sym', overlay, true)
         return
       }
       if (k === 'space') { if (value.length < maxLen) value += ' ' }
@@ -258,10 +259,12 @@
 
     renderKeys()
     refreshPreview()
+    // O foco inicial fica nas letras (primeira tecla da fileira QWERTY), não no
+    // botão Concluir: pressionar OK logo de cara já digita em vez de fechar.
     TV.Nav.push({
       root: overlay,
       type: 'keyboard',
-      initialFocus: overlay.querySelector('[data-focus-key="kb:done"]'),
+      initialFocus: overlay.querySelector('[data-focus-key="kb:q"]') || overlay.querySelector('.kb-key.focusable'),
       onBack: function () { close(false) }
     })
     return overlay

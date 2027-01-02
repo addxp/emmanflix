@@ -7,6 +7,9 @@
   var util = TV.util, UI = TV.UI, Api = TV.Api, Store = TV.store, Nav = TV.Nav
   var esc = util.esc
 
+  // Última rolagem/foco da home, para voltar do detalhe/player no mesmo lugar.
+  var memory = null
+
   function skeletonHero () {
     return '<div class="hero-loading-inner">' +
       '<span class="sk-line sk-block" style="width:130px;height:16px"></span>' +
@@ -84,6 +87,9 @@
       return
     }
 
+    var restore = ctx.restoring && memory ? memory : null
+    memory = null
+
     var cont = Store.continueWatching()
     var rows = []
     function addRow (row) { if (row && row.sources && row.sources.length) rows.push(row) }
@@ -119,6 +125,91 @@
     var rowState = {}
     var rowOrder = []
     var scrollRaf = 0
+    var heroReady = false
+    var restorePending = restore && restore.focusKey ? restore.focusKey : ''
+    var restorePositionOnly = !!(restore && !restore.focusKey)
+    var restoreTimer = null
+
+    function cleanupRestore () {
+      restorePending = ''
+      if (restoreTimer) { clearTimeout(restoreTimer); restoreTimer = null }
+    }
+
+    function restoreBelongsHere (key) {
+      return !!restorePending && restorePending.indexOf('home:' + key + ':card:') === 0
+    }
+
+    // Foco em algo visível na tela atual, sem rolar a página (usado quando o
+    // item salvo não existe mais ou quando só a posição foi guardada).
+    function pickVisibleFallback () {
+      var list = container.querySelectorAll('.focusable')
+      var vh = root.innerHeight || document.documentElement.clientHeight || 1080
+      var vw = root.innerWidth || document.documentElement.clientWidth || 1920
+      var safeTop = 100
+      var safeBottom = vh - 24
+      var best = null
+      var bestScore = Infinity
+      for (var i = 0; i < list.length; i++) {
+        var el = list[i]
+        if (el.disabled || util.hasClass(el, 'disabled')) continue
+        var r = el.getBoundingClientRect()
+        if (r.width < 2 || r.height < 2) continue
+        if (r.bottom <= safeTop || r.top >= safeBottom) continue
+        var visTop = Math.max(r.top, safeTop)
+        var visBottom = Math.min(r.bottom, safeBottom)
+        var ratio = Math.max(0, visBottom - visTop) / r.height
+        var cx = r.left + r.width / 2
+        var cy = r.top + r.height / 2
+        var score = (1 - ratio) * 900 + Math.abs(cy - vh * 0.55) * 0.35 + Math.abs(cx - vw / 2) * 0.06
+        if (score < bestScore) { bestScore = score; best = el }
+      }
+      return best
+    }
+
+    function focusDefault (noScroll) {
+      var key = cont.length ? 'home:continue:0' : 'home:play'
+      var el = util.byFocusKey(container, key)
+      if (el) return Nav.focus(el, !!noScroll)
+      return false
+    }
+
+    function failRestoreFocus () {
+      if (!restorePending) return
+      cleanupRestore()
+      if (Nav.getFocus()) return
+      var vis = pickVisibleFallback()
+      if (vis) { Nav.focus(vis, true); return }
+      if (heroReady || cont.length) focusDefault(false)
+    }
+
+    function tryRestoreFocus () {
+      if (!restorePending) return true
+      var el = util.byFocusKey(container, restorePending)
+      if (el && Nav.focus(el, false, true)) {
+        cleanupRestore()
+        return true
+      }
+      return false
+    }
+
+    function afterFocusReady () {
+      if (restorePending) tryRestoreFocus()
+      if (restorePositionOnly && !Nav.getFocus()) {
+        var posTarget = pickVisibleFallback()
+        if (posTarget) { restorePositionOnly = false; Nav.focus(posTarget, true); return }
+        if (!restoreTimer) {
+          restoreTimer = setTimeout(function () {
+            restoreTimer = null
+            if (ctx.isStale() || Nav.getFocus()) return
+            var vis = pickVisibleFallback()
+            if (vis) { Nav.focus(vis, true); restorePositionOnly = false; return }
+            if (restorePositionOnly) { restorePositionOnly = false; focusDefault(false) }
+          }, 1200)
+        }
+        return
+      }
+      if (!restorePending && !Nav.getFocus()) focusDefault(false)
+    }
 
     for (var r = 0; r < rows.length; r++) {
       rowState[rows[r].key] = {
@@ -150,11 +241,13 @@
         if (err) {
           st.loaded = false
           setRowMessage(key, '<div class="row-msg">Não foi possível carregar esta fileira: ' + esc(err.message || 'erro desconhecido') + ' <button type="button" class="btn btn-sm btn-glass focusable" data-row-retry="' + esc(key) + '" data-focus-key="home:retry:' + esc(key) + '">Tentar novamente</button></div>')
+          if (restoreBelongsHere(key)) failRestoreFocus()
           return
         }
         if (!metas.length) {
           st.loaded = true
           setRowMessage(key, '<div class="row-msg">Nenhum título disponível nesta fileira agora.</div>')
+          if (restoreBelongsHere(key)) failRestoreFocus()
           return
         }
         st.loaded = true
@@ -164,7 +257,12 @@
           html += UI.cardHtml(metas[m], metas[m].type === 'series' ? 'series' : 'movie', { key: 'home:' + key + ':card:' + m })
         }
         setRowMessage(key, html)
-        if (!Nav.getFocus()) {
+        if (restorePending) tryRestoreFocus()
+        if (restorePositionOnly && heroReady && !Nav.getFocus()) {
+          var posEl = pickVisibleFallback()
+          if (posEl) { restorePositionOnly = false; Nav.focus(posEl, true); return }
+        }
+        if (!restorePending && !restorePositionOnly && !Nav.getFocus() && heroReady) {
           var firstCard = st.section.querySelector('.card')
           if (firstCard) Nav.focus(firstCard, true)
         }
@@ -193,6 +291,13 @@
       root.removeEventListener('scroll', onScroll, false)
       if (scrollRaf) { try { cancelAnimationFrame(scrollRaf) } catch (e) {} scrollRaf = 0 }
     })
+    ctx.onCleanup(function () {
+      var f = Nav.getFocus()
+      memory = {
+        scrollY: root.pageYOffset || document.documentElement.scrollTop || 0,
+        focusKey: f && container.contains(f) ? Nav.getFocusKey() : ''
+      }
+    })
 
     // ---- interações (delegação) ----
     container.addEventListener('click', function (e) {
@@ -218,8 +323,24 @@
       }
     })
 
+    // ---- rolagem/foco restaurados ao voltar de detalhes/player ----
+    if (restore) {
+      var savedY = Math.max(0, Number(restore.scrollY) || 0)
+      if (savedY) { try { root.scrollTo(0, savedY) } catch (e) { /* ignora */ } }
+      if (restorePending) {
+        if (!tryRestoreFocus()) {
+          restoreTimer = setTimeout(function () {
+            if (ctx.isStale()) return
+            failRestoreFocus()
+          }, 10000)
+        }
+      }
+    }
+
     // ---- fileira "Continuar assistindo" ----
-    if (cont.length) Nav.focusByKey('home:continue:0', container)
+    if (!restorePending && !restorePositionOnly && !Nav.getFocus()) {
+      if (cont.length) Nav.focusByKey('home:continue:0', container)
+    }
 
     maybeLoadRows()
 
@@ -261,7 +382,8 @@
           if (arr && arr[0] && arr[0] !== meta.description) descEl.textContent = arr[0]
         })
       }
-      if (!Nav.getFocus()) Nav.focusByKey('home:play', container)
+      heroReady = true
+      afterFocusReady()
       maybeLoadRows()
     }
 
@@ -281,7 +403,8 @@
         '</div>'
       heroEl.querySelector('#heroMovies').addEventListener('click', function () { ctx.navigate({ name: 'movies', params: { sort: 'popular' } }) })
       heroEl.querySelector('#heroSeries').addEventListener('click', function () { ctx.navigate({ name: 'series', params: { sort: 'popular' } }) })
-      if (!Nav.getFocus()) Nav.focusByKey('home:play', container)
+      heroReady = true
+      afterFocusReady()
       maybeLoadRows()
     }
 

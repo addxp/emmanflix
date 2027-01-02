@@ -1,6 +1,6 @@
 # EmmanFlix TV — aplicativo para TVs LG webOS
 
-App próprio para TV (pacote `com.emmanflix.tv`, versão `1.0.2`), instalado como `.ipk` via modo desenvolvedor da LG. Interface 100% local (sem CDN, sem o site moderno embutido): telas de Início, Filmes, Séries, Pesquisa com teclado virtual, Minha Lista, Detalhes com temporadas/episódios, Ajustes e player em tela cheia com navegação espacial pelo controle remoto.
+App próprio para TV (pacote `com.emmanflix.tv`, versão `1.0.3`), instalado como `.ipk` via modo desenvolvedor da LG. Interface 100% local (sem CDN, sem o site moderno embutido): telas de Início, Filmes, Séries, Pesquisa com teclado virtual, Minha Lista, Detalhes com temporadas/episódios, Ajustes e player em tela cheia com navegação espacial pelo controle remoto. A versão **1.0.3** é dedicada à navegação pelo controle: setas dentro da fileira/grade sem pular linha, cabeçalho fixo alcançável pelo ▲, Canal ▲/▼ como página, restauração de foco/rolagem/filtros ao voltar, teclado com foco nas letras, seletor de fontes navegável (fontes → chips → filtro → Fechar) e player com menu de reprodução no ▲/▼.
 
 ## Arquivo pronto
 
@@ -8,10 +8,10 @@ App próprio para TV (pacote `com.emmanflix.tv`, versão `1.0.2`), instalado com
 | --- | --- |
 | Área de Trabalho | `C:\Users\emmanuel\Desktop\EmmanFlix-TV.ipk` |
 | Raiz do projeto (cópia) | `C:\Users\emmanuel\cinelivre\EmmanFlix-TV.ipk` |
-| Nome original do pacote | `C:\Users\emmanuel\cinelivre\com.emmanflix.tv_1.0.2_all.ipk` |
-| Saída do empacotador | `C:\Users\emmanuel\cinelivre\webos\build\com.emmanflix.tv_1.0.2_all.ipk` |
+| Nome original do pacote | `C:\Users\emmanuel\cinelivre\com.emmanflix.tv_1.0.3_all.ipk` |
+| Saída do empacotador | `C:\Users\emmanuel\cinelivre\webos\build\com.emmanflix.tv_1.0.3_all.ipk` |
 
-O `.ipk` tem cerca de 660 KB (fontes e imagens incluídas), arquitetura `all` (serve para qualquer TV LG webOS 3.0 ou mais nova) e não depende de nenhum outro arquivo além do servidor EmmanFlix acessível pela internet.
+O `.ipk` tem cerca de 670 KB (fontes e imagens incluídas), arquitetura `all` (serve para qualquer TV LG webOS 3.0 ou mais nova) e não depende de nenhum outro arquivo além do servidor EmmanFlix acessível pela internet. SHA-256 da 1.0.3: `98CD9602A9DAB43CE8FC96CF25E56A1875C28F01EA23DBC1AF39A40C7A28A03F`.
 
 ## O que o app faz
 
@@ -22,7 +22,7 @@ O `.ipk` tem cerca de 660 KB (fontes e imagens incluídas), arquitetura `all` (s
 - **Detalhes:** backdrop, pôster, título, ano, nota IMDb, duração, classificação indicativa (ClassInd), gêneros clicáveis, sinopse em pt-BR, créditos, Minha Lista, temporadas e episódios com progresso/visto e semelhantes.
 - **Seletor de fontes:** mesmos dados do site (parse, pontuação e filtros Todas / Dublado-PT / MP4 direto / 1080p), busca por teclado, selos (PT, direto, MKV, seeds, tamanho) e legenda por arquivo.
 - **Ajustes:** trocar o servidor (com teclado e teste de conexão), testar conexão, limpar dados locais, versão do app e do servidor, disponibilidade de transcodificação.
-- **Player em tela cheia:** reprodução de links diretos e de torrents pelo servidor; legendas `.srt/.vtt` externas do torrent carregadas por XHR e exibidas como WebVTT via `Blob`; legenda em português ligada automaticamente quando o torrent tem uma faixa `pt`/`pt-BR`; troca de legenda, pausa, avanço/retrocesso de 10 s, próximo episódio, retomada de onde parou (no modo direto), salvamento de progresso e contagem regressiva de 6 s para o próximo episódio.
+- **Player em tela cheia:** reprodução de links diretos e de torrents pelo servidor; legendas `.srt/.vtt` externas do torrent carregadas por XHR e exibidas como WebVTT via `Blob`; legenda em português ligada automaticamente quando o torrent tem uma faixa `pt`/`pt-BR`; **menu de reprodução no ▲/▼** (Pausar/Continuar, Voltar 10 s, Avançar 10 s, Legendas — alterna e atualiza o rótulo, Episódio anterior/Próximo episódio nas séries, Trocar fonte, Sair do player); Back fecha só o menu quando ele está aberto; Canal ▲/▼ vai para o próximo/episódio anterior; teclas de mídia Play/Pause (19/415) e Retroceder/Avançar (412/417); OSD rápido (“+10 s · 0:42”); retomada de onde parou (no modo direto), salvamento de progresso e contagem regressiva de 6 s para o próximo episódio.
 - **Minha Lista e progresso** ficam guardados apenas na TV (`localStorage`), nas mesmas chaves do site e do app Android: `cl.list.v1`, `cl.progress.v1` e `cl.tv.server.v1`.
 
 ## Como instalar na TV (modo desenvolvedor LG)
@@ -89,16 +89,21 @@ Com a CLI instalada, `ares-install --device tv "EmmanFlix-TV.ipk"` também funci
 
 | Onde | Botão | Ação |
 | --- | --- | --- |
-| Em qualquer tela | Setas | Move o foco (rola fileiras horizontais, a página e listas) |
-| Em qualquer tela | OK | Ativa o botão/card focado |
-| Em qualquer tela | Voltar | Volta para a tela anterior; na tela inicial (histórico vazio) abre **Sair do EmmanFlix?** |
-| Teclado virtual | Setas + OK | Escolhe letras; **?123** mostra símbolos; **Concluir** confirma, **Cancelar**/Voltar fecha |
-| Player | **OK** | Pausa / continua |
-| Player | **◀ / ▶** | Retrocede / avança 10 segundos |
-| Player | **▲** | Cicla as legendas (Português → outras → desligada) |
-| Player | **▼** | Vai para o próximo episódio (séries) |
-| Player | **Voltar** | Fecha o player (salva o progresso e remove o torrent do servidor) |
-| Player com aviso/erro | Setas + OK | Navega e aciona os botões do aviso (ex.: Tentar via HLS (remux), Forçar transcodificação, Escolher outra fonte) |
+| Em qualquer tela | Setas ◀ ▶ | Andam dentro da mesma fileira/grade (não pulam para outra linha nem para o cabeçalho); no fim da fileira, ▶ foca **Ver tudo** da seção |
+| Em qualquer tela | Setas ▲ ▼ | Escolhem a fileira mais próxima mantendo a coluna; rolam a página quando preciso. Do topo do conteúdo, ▲ foca a aba ativa do cabeçalho e ▼ devolve ao item de onde veio |
+| Em qualquer tela | OK | Ativa o botão/card focado (ignora repetição por segurar o botão) |
+| Em qualquer tela | Canal ▲ / ▼ | Rola uma tela para cima/baixo (em listas, fileiras e na grade) mantendo a coluna |
+| Em qualquer tela | Voltar | Volta para a tela anterior restaurando rolagem, foco, ordenação, filtro e resultados da busca; na tela inicial (histórico vazio) abre **Sair do EmmanFlix?** |
+| Teclado virtual | Setas + OK | O foco inicial já fica nas letras (`q`); **OK** digita; **?123** mostra símbolos e **ABC** volta às letras mantendo o foco no próprio botão; **Concluir** confirma, **Cancelar**/Voltar fecha sem alterar |
+| Seletor de fontes | Setas + OK | Abre em **Fechar**, passa para a 1ª fonte ao carregar; ▲ sobe para os chips (Todas/Dublado/MP4/1080p), depois barra de filtro e **Fechar**; ▼ faz o caminho de volta |
+| Player | **OK** (ou Espaço) | Pausa / continua |
+| Player | **◀ / ▶** e teclas Retroceder/Avançar (412/417) | Retrocede / avança 10 segundos, com OSD no topo (“−10 s · 0:42” / “+10 s · 0:42”); no HLS avisa que o seek não está disponível |
+| Player | **▲ / ▼** | Abre o menu de reprodução focado em **Pausar/Continuar**; as setas navegam pelos botões e **OK** aciona |
+| Player (com o menu aberto) | **Voltar** | Fecha só o menu, sem sair do player |
+| Player | **Canal ▲ / ▼** | Próximo / episódio anterior nas séries (com o menu aberto, fecha o menu e troca o episódio) |
+| Player | Teclas Play/Pause (19/415) | Continua / pausa a reprodução |
+| Player | **Voltar** (menu fechado) | Fecha o player (salva o progresso e remove o torrent do servidor) |
+| Player com aviso/erro | Setas + OK | Navega e aciona os botões do aviso (ex.: Tentar via HLS (remux), Forçar transcodificação, Escolher outra fonte); Voltar fecha o player |
 | Player no fim do episódio | OK / ◀▶ | **Assistir agora** ou **Cancelar**; sem ação, o próximo episódio começa em 6 s |
 
 O ponteiro do Magic Remote (mouse) também funciona: o elemento sob o cursor recebe o foco e o clique ativa.
@@ -106,7 +111,7 @@ O ponteiro do Magic Remote (mouse) também funciona: o elemento sob o cursor rec
 ## Como funciona por dentro
 
 - **App autocontido** em `webos/app/` (`index.html`, `css/tv.css`, `js/*.js`, fontes Manrope e Barlow Condensed em `fonts/`, ícones e splash em PNG). JavaScript em ES5 (sem `let/const`, arrow functions, template literals, `async`, `fetch`, `?.`/`??` nem `class`) e CSS sem variáveis, grid, `gap`, `inset`, `aspect-ratio`, `clamp()` ou `position: sticky` — compatível com webOS 3.x (Chromium 38) até as versões atuais.
-- **Navegação espacial própria** (`js/nav.js`): foco por classe `.focused`, geometria `getBoundingClientRect()`, pilha de camadas (app → overlays → teclado → player), rolagem suave e teclas 37/38/39/40 (setas), 13 (OK), 461 (Voltar), 27 (Esc).
+- **Navegação espacial própria** (`js/nav.js`): foco por classe `.focused`, geometria `getBoundingClientRect()`, pilha de camadas (app → overlays → teclado → player), rolagem suave e teclas 37/38/39/40 (setas), 13 (OK), 461 (Voltar), 27 (Esc), 33/34 (Canal ▲/▼). ◀▶ só andam dentro da mesma fileira (sobreposição vertical ≥ 50%) e nunca cruzam cabeçalho ↔ conteúdo; ▲▼ usam coordenadas de documento (o cabeçalho fixo não rouba o foco), primeiro a fileira mais próxima e depois o item mais alinhado à coluna; o “Ver tudo” da seção é alcançável pelo ▶ no último cartão; camadas fixas (overlay/player/teclado) não rolam a página; a roda do Magic Remote rola fileiras horizontais até o limite e depois devolve a rolagem à página. Início, Filmes/Séries, Pesquisa, Minha Lista e Detalhes guardam estado em memória ao sair e o restauram quando o `Voltar` retorna (rolagem, foco, ordenação, filtro, itens já carregados e resultados da busca, sem refazer chamadas).
 - **Comunicação por XHR + CORS** com o servidor EmmanFlix (`/api/manifests`, `/api/catalog`, `/api/meta`, `/api/search`, `/api/stream`, `/api/certification`, `/api/translate`, `/api/torrent`, `/api/torrent/:hash/stream/:idx` e `/api/torrent/:hash/hls/:idx/...`). O `server.js` desta entrega responde `Access-Control-Allow-Origin: *` em `/api/*` e trata `OPTIONS` com `204`, então o app pode rodar em qualquer origem (na TV o app é servido de um esquema local, por isso o CORS é obrigatório).
 - **Torrents e ffmpeg rodam no servidor**, não na TV: o app envia `POST /api/torrent` com `infoHash`, `fileIdx` e trackers, consulta `GET /api/torrent/:hash` a cada 1,2 s (até os metadados chegarem) e depois a cada 3 s, e reproduz de duas formas:
   - **Modo direto** (`GET /api/torrent/:hash/stream/:idx`, com `Range`/`Content-Length`): `.mp4/.m4v/.webm/.mov/.ogv` e também **`.mkv`** — o pipeline nativo do webOS decodifica Matroska (H.264/HEVC/AAC/AC3) diretamente, sem conversão no servidor, com seek por Range.
@@ -120,7 +125,7 @@ O ponteiro do Magic Remote (mouse) também funciona: o elemento sob o cursor rec
 
 ## Limitações e recomendações
 
-- **Não foi testado em uma TV LG física** (não havia TV/aparelho webOS disponível): a validação foi feita no Edge (Chromium) em 1920×1080 e 1280×720, com servidor local e torrent semeado localmente, além de um harness com `<video>` virtual simulando o pipeline da TV (25 verificações de fallback, `ended` prematuro, HLS e progresso). O código segue as restrições de compatibilidade do webOS 3.x+, mas o primeiro teste real na TV é seu.
+- **TV física:** a versão 1.0.2 foi instalada e aberta na TV LG pelo modo desenvolvedor (CLI `ares`). A 1.0.3 foi validada no Edge headless em 1920×1080 com mock de API e vídeo MP4 local (79 verificações de navegação, zero exceções) e o `.ipk` já está pronto na Área de Trabalho; a instalação na TV ficou pendente porque a TV não respondia na rede (`192.168.1.111:9922` deu timeout/host inacessível) no momento do empacotamento. O código segue as restrições de compatibilidade do webOS 3.x+.
 - **A TV precisa de internet** e de acesso ao servidor configurado; o app não baixa vídeos para assistir offline.
 - **Codecs:** o player usa o `<video>` nativo da TV. MP4 e **MKV H.264/HEVC/AAC/AC3 costumam tocar direto** no pipeline do webOS; codecs exóticos (AV1, VC-1, áudio DTS/TrueHD em TVs antigas) ou contêineres como AVI/WMV caem no HLS remux; se ainda assim falhar, a transcodificação H.264/AAC no servidor resolve. A Square Cloud tem 1 vCPU: transcode ao vivo funciona, mas fontes 4K pesadas podem engasgar — prefira 720p/1080p H.264 com bastante seeds.
 - **Busca de tempo (setas ◀ ▶) no HLS:** a playlist é ao vivo/janela deslizante, então seek arbitrário não está disponível nesse modo (o app avisa com um toast). No modo direto (incluindo MKV) o seek funciona normalmente via Range.
@@ -203,4 +208,18 @@ webos/
 - **Player da TV (Edge CDP com `<video>` virtual simulando o webOS):** suíte `tv-e2e-mkv.mjs` com **25/25** verificações e zero exceções — MKV abre primeiro em `/stream/1` sem `?mode` (badge “Direto”); erro no direto faz fallback automático para `/hls/1/index.m3u8?mode=remux&t=...` (badge “HLS (remux)”); a URL HLS do player entrega playlist e segmento TS válidos; `ended` prematuro no HLS com `streamFinished=false` mostra “Reprodução interrompida” (sem salvar progresso falso); botão primário troca para HLS transcode (badge “HLS (H.264)”, playlist com segmentos de 2 s); transcode prematuro oferece apenas “Tentar novamente” + “Escolher outra fonte”; retry recria o token; fim confirmado pelo servidor mostra “Fim do filme” e salva `finished:true`; MP4 direto no fim real (posição ≈ duração + EOF do servidor) conclui e salva `currentTime/duration`; MP4 com `ended` cedo (3 s/30 s) ou com duração enganosa perto do fim mas sem EOF do servidor cai no HLS e não conclui; em **série**, fim prematuro não mostra “Você terminou esta série!” e não marca episódio, enquanto fim confirmado mostra “Episódio concluído” com contagem para T01 E02 e grava `finished`.
 - **Regressão de reprodução real no Edge:** suíte `tv-e2e-torrent.mjs` — MP4 direto toca (`readyState 4`, tempo correndo), legenda pt-BR automática e troca para inglês, seek +10 s, progresso salvo no Back e `DELETE` 404; o MKV de teste (H.264/AAC em Matroska) agora toca **direto** no Chromium (`mode: Direto`, `readyState 4`) — antes caía no remux fMP4; HEVC MP4 tocou direto no Edge com decodificador HEVC. A asserção antiga que esperava o badge “Remux (ffmpeg)” para MKV ficou obsoleta de propósito.
 - **Produção (Square Cloud, servidor 1.2.1/1.2.2):** com o torrent real “Matrix” (MKV de 2,18 GB, 4 peers) — `POST /api/torrent` pronto em ~2 s; **MKV direto** `Range: bytes=0-2047` → `206`, `video/x-matroska`, `Content-Range: bytes 0-2047/2186791908` e magic EBML `1a45dfa3`; **HLS remux** `index.m3u8` → `200` com `#EXTM3U`/`EXTINF` (TARGETDURATION 10, ~24 s até o primeiro segmento por causa do GOP de 10 s + download) e segmento `.ts` de 6,1 MB com `Content-Type: video/mp2t` e sync `0x47`; status com `streamError`/`streamFinished`; `DELETE` → 200 e 404 na consulta seguinte. O servidor 1.2.2 apenas reduz a janela HLS para 6 segmentos/2 à frente e mantém o relay de pause/resume do player.
-- **Pendente:** confirmação do comportamento nativo em TV LG webOS física (MKV direto e HLS MPEG-TS), que não estava acessível ao agente; os caminhos do servidor e a lógica do player estão validados localmente e em produção.
+- **Pendente (1.0.2):** confirmação do comportamento nativo em TV LG webOS física (MKV direto e HLS MPEG-TS), que não estava acessível ao agente; os caminhos do servidor e a lógica do player estão validados localmente e em produção.
+
+### Validação da versão 1.0.3 (navegação pelo controle)
+
+- **Sintaxe e compatibilidade:** `node scan-es5.mjs webos/app` → `issues=0 jsFiles=13 cssBytes=45925` (ES5 estrito e CSS compatível com Chromium 38).
+- **Navegação pelo controle (Edge headless 1920×1080, CDP, mock de API + MP4 local, suíte `tv-e2e-nav.mjs`): 79/79 verificações, zero exceções JavaScript e zero erros de console.** Cobertura:
+  - **Início:** foco inicial determinístico no “Assistir” do destaque (ou em “Continuar assistindo” quando há progresso); ▼ do hero vai ao 1º cartão; ◀▶ andam dentro da fileira; ▼ percorre Em alta → Lançamentos → Filmes populares → Séries populares → Mais bem avaliados → Recomendados mantendo a coluna e sem pular linha; ▲ do 1º cartão não é capturado pelo “Ver tudo”; ▶ no último cartão foca “Ver tudo” da seção e OK abre o catálogo correspondente; ▲ do conteúdo foca a aba ativa do cabeçalho e ▼ devolve o foco ao conteúdo.
+  - **Filmes/Séries:** grade de 7 colunas com ▼/▲ mantendo a coluna; ▶ no último cartão da linha não pula de linha; ▲ percorre grade → filtro → ordenação → aba ativa do cabeçalho; ordenar por Lançamentos recarrega a grade e mantém o foco na aba; filtro de gênero aplica e mantém o foco; Canal ▼ salta uma tela mantendo a coluna; “Carregar mais” anexa 20 títulos e foca o primeiro novo; Back dos detalhes restaura foco (card 35), ordenação, filtro, 60 itens e rolagem sem refazer chamada de catálogo, e o filtro Drama também é restaurado.
+  - **Início (restauração):** abrir o detalhe de um cartão no meio da página e voltar restaura rolagem e foco exatamente no cartão de origem; a navegação continua funcionando depois.
+  - **Pesquisa e teclado:** teclado abre com foco em `kb:q`; OK digita a letra; **?123** vira **ABC** mantendo o foco no próprio botão e vice-versa; digitação por D-pad; **Concluir** busca e foca o 1º resultado; Back restaura resultados, foco (card 9) e rolagem sem refazer a busca.
+  - **Seletor de fontes:** abre em **Fechar**, passa o foco para a 1ª fonte ao carregar; ▲ da fonte vai aos chips, ◀▶ andam entre eles, ▲ dos chips vai à barra de filtro e ▲ de novo ao **Fechar**; ▼ percorre filtro → chips → 1ª fonte.
+  - **Player (filme):** toca MP4 direto; legenda pt-BR automática; ▲ abre o menu com Pausar, Voltar 10 s, Avançar 10 s, Legendas, Trocar fonte e Sair do player; OK em Pausar fecha o menu e pausa; teclas Play/Pause (415/19) controlam a reprodução; ◀▶/417 mostram OSD (“+10 s · 0:11” etc.) e voltam 10 s; OSD some sozinho em ~1,4 s; Legendas cicla English → desligada → Português (BR) mantendo foco/menu; D-pad navega pelas duas linhas do menu; Back com menu aberto fecha só o menu; “Voltar 10 s” do menu busca e mostra OSD; “Sair do player” volta à home com foco em `home:play`.
+  - **Série e episódios:** com progresso salvo a home foca “Continuar assistindo” em primeiro; detalhe mostra temporadas/episódios; menu do player no E1 tem “Próximo episódio” e não “Episódio anterior”; Canal ▲ abre o picker do T01 E02 e Canal ▼ volta ao T01 E01; Back no picker retorna ao detalhe com foco no episódio de origem; ▲ sobe temporada → botões → gêneros → Voltar → aba ativa do cabeçalho.
+  - **Minha Lista:** mostra “Continuar assistindo” e o título salvo; Back do detalhe restaura foco e rolagem.
+- **Pacote 1.0.3:** `webos/package-tv.mjs` gerou `com.emmanflix.tv_1.0.3_all.ipk` (27 arquivos, 684.526 bytes, SHA-256 `98CD9602A9DAB43CE8FC96CF25E56A1875C28F01EA23DBC1AF39A40C7A28A03F`) com cópias na raiz, em `EmmanFlix-TV.ipk` e na Área de Trabalho. A instalação via `ares-install --device tv` não pôde ser feita nesta rodada porque a TV não estava acessível na rede (timeout em `192.168.1.111:9922`; ping retornou host inacessível).
