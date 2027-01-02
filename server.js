@@ -8,6 +8,7 @@
 // Sinopses em inglês são traduzidas para pt-BR automaticamente (translate.js).
 
 import http from 'node:http'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
@@ -25,7 +26,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PUBLIC_DIR = path.join(__dirname, 'public')
 const DATA_DIR = path.join(__dirname, 'data')
 const CONFIG_FILE = path.join(__dirname, 'config.json')
-const VERSION = '1.2.2'
+// Avisos/notificações do app Android (o app consulta /api/notify; sem FCM).
+const ANNOUNCE_FILE = process.env.ANNOUNCE_FILE || path.join(__dirname, 'announcements.json')
+const VERSION = '1.3.0'
 
 const DEFAULT_CONFIG = {
   port: 3000,
@@ -194,6 +197,112 @@ function readJson (req, limit = 1024 * 1024) {
     })
     req.on('error', reject)
   })
+}
+
+// ---------------------------------------------------------------------------
+// Avisos/notificações do app Android
+// O app mantém um serviço em primeiro plano consultando GET /api/notify e
+// mostra os itens novos como notificação de prioridade máxima. Sem FCM.
+// announcements.json (na raiz do projeto) é a fonte dos avisos; o endpoint
+// POST /api/notify/send (opcional, exige NOTIFY_ADMIN_TOKEN no ambiente)
+// acrescenta um aviso sem precisar de deploy.
+// ---------------------------------------------------------------------------
+
+const notifyDevices = new Map()
+let announceCache = { mtimeMs: -1, size: -1, data: { seq: 0, items: [] } }
+
+function normalizeAnnouncement (raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const id = Number(raw.id)
+  const title = String(raw.title ?? '').trim().slice(0, 160)
+  const body = String(raw.body ?? '').trim().slice(0, 1200)
+  if (!Number.isFinite(id) || id <= 0 || !title || !body) return null
+  const priority = ['max', 'high', 'normal'].includes(raw.priority) ? raw.priority : 'max'
+  return {
+    id: Math.floor(id),
+    title,
+    body,
+    priority,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : '',
+    expiresAt: raw.expiresAt || null,
+    active: raw.active !== false
+  }
+}
+
+async function loadAnnouncements () {
+  try {
+    const stat = await fsp.stat(ANNOUNCE_FILE)
+    if (stat.mtimeMs === announceCache.mtimeMs && stat.size === announceCache.size) return announceCache.data
+    const parsed = JSON.parse(await fsp.readFile(ANNOUNCE_FILE, 'utf8'))
+    const rawItems = Array.isArray(parsed?.items) ? parsed.items : []
+    const items = rawItems.map(normalizeAnnouncement).filter(Boolean).sort((a, b) => a.id - b.id)
+    const maxId = items.reduce((m, it) => Math.max(m, it.id), 0)
+    const seq = Math.max(Number(parsed?.seq) || 0, maxId)
+    announceCache = { mtimeMs: stat.mtimeMs, size: stat.size, data: { seq, items } }
+    return announceCache.data
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') console.warn('[notify] falha ao ler avisos:', err.message)
+    return announceCache.data
+  }
+}
+
+async function writeAnnouncements (data) {
+  const tmp = ANNOUNCE_FILE + '.tmp'
+  const payload = JSON.stringify({ version: 1, seq: data.seq, items: data.items }, null, 2) + '\n'
+  await fsp.writeFile(tmp, payload, 'utf8')
+  await fsp.rename(tmp, ANNOUNCE_FILE)
+  announceCache = { mtimeMs: -1, size: -1, data: { seq: data.seq, items: data.items } }
+}
+
+function isAnnouncementExpired (item, now) {
+  if (!item || item.active === false) return true
+  if (!item.expiresAt) return false
+  const t = typeof item.expiresAt === 'number' ? item.expiresAt : Date.parse(item.expiresAt)
+  return Number.isFinite(t) && now > t
+}
+
+function publicAnnouncement (item) {
+  return { id: item.id, title: item.title, body: item.body, priority: item.priority, createdAt: item.createdAt, expiresAt: item.expiresAt || null }
+}
+
+function validDeviceId (device) {
+  return /^[A-Za-z0-9._-]{8,64}$/.test(String(device || ''))
+}
+
+function touchNotifyDevice (device, url) {
+  const now = Date.now()
+  let dev = notifyDevices.get(device)
+  if (!dev) {
+    if (notifyDevices.size >= 5000) {
+      let oldestKey = null
+      let oldest = Infinity
+      for (const [k, v] of notifyDevices) {
+        if (v.lastSeenAt < oldest) { oldest = v.lastSeenAt; oldestKey = k }
+      }
+      if (oldestKey) notifyDevices.delete(oldestKey)
+    }
+    dev = { device, firstSeenAt: now, lastSeenAt: now, lastAckId: 0, ackedAt: 0, polls: 0, app: '', model: '' }
+    notifyDevices.set(device, dev)
+  }
+  dev.lastSeenAt = now
+  dev.polls++
+  dev.app = String(url.searchParams.get('app') || '').slice(0, 24)
+  dev.model = String(url.searchParams.get('model') || '').slice(0, 48)
+}
+
+function notifyAdminAuthorized (req, url) {
+  const expected = String(process.env.NOTIFY_ADMIN_TOKEN || '')
+  if (expected.length < 8) return false
+  let given = ''
+  const header = String(req.headers.authorization || '')
+  if (header.toLowerCase().startsWith('bearer ')) given = header.slice(7).trim()
+  if (!given) given = String(req.headers['x-admin-token'] || '')
+  if (!given) given = String(url.searchParams.get('token') || '')
+  if (!given) return false
+  const a = Buffer.from(given)
+  const b = Buffer.from(expected)
+  if (a.length !== b.length) return false
+  try { return crypto.timingSafeEqual(a, b) } catch { return false }
 }
 
 async function fetchJson (url, timeout = 15000) {
@@ -1319,6 +1428,111 @@ async function handleApi (req, res, url) {
     } catch (err) {
       if (err && err.code === 'ENOENT') fail(res, 404, 'versao_indisponivel', 'Nenhuma versão publicada do app.')
       else fail(res, 500, 'versao_invalida', 'O manifesto de versão do app está inválido.')
+    }
+    return
+  }
+
+  // GET /api/notify?device=<id>&after=<id>&app=<versao>&model=<aparelho>
+  // O app Android (serviço de avisos) consulta periodicamente e mostra os
+  // itens com id > after como notificação de prioridade máxima.
+  if (pathname === '/api/notify') {
+    if (method !== 'GET' && method !== 'HEAD') { fail(res, 405, 'metodo_nao_permitido'); return }
+    const device = (url.searchParams.get('device') || '').trim()
+    if (device && !validDeviceId(device)) { fail(res, 400, 'device_invalido', 'device deve ter de 8 a 64 caracteres [A-Za-z0-9._-].'); return }
+    const afterRaw = url.searchParams.get('after')
+    const after = afterRaw === null || afterRaw === '' ? 0 : Number(afterRaw)
+    if (!Number.isFinite(after) || after < 0) { fail(res, 400, 'after_invalido'); return }
+    if (device) touchNotifyDevice(device, url)
+    const data = await loadAnnouncements()
+    const now = Date.now()
+    const pending = data.items
+      .filter((it) => it.id > after && !isAnnouncementExpired(it, now))
+      .map(publicAnnouncement)
+    json(res, 200, { ok: true, serverTime: now, latest: data.seq, pending })
+    return
+  }
+
+  // POST /api/notify/ack { device, id } -> confirma que o aparelho exibiu o aviso.
+  if (pathname === '/api/notify/ack' && method === 'POST') {
+    let body
+    try { body = await readJson(req, 8 * 1024) } catch (err) { fail(res, 400, 'json_invalido', err.message); return }
+    const device = String(body.device || '').trim()
+    const id = Number(body.id)
+    if (!validDeviceId(device) || !Number.isFinite(id) || id <= 0) { fail(res, 400, 'parametros_invalidos'); return }
+    const dev = notifyDevices.get(device)
+    if (dev) {
+      dev.lastAckId = Math.max(dev.lastAckId || 0, Math.floor(id))
+      dev.ackedAt = Date.now()
+    }
+    json(res, 200, { ok: true })
+    return
+  }
+
+  // GET /api/notify/stats (admin) -> aparelhos que consultaram e confirmações por aviso.
+  if (pathname === '/api/notify/stats' && method === 'GET') {
+    if (!process.env.NOTIFY_ADMIN_TOKEN || String(process.env.NOTIFY_ADMIN_TOKEN).length < 8) {
+      fail(res, 403, 'admin_desativado', 'Defina NOTIFY_ADMIN_TOKEN (8+ caracteres) no ambiente para habilitar.')
+      return
+    }
+    if (!notifyAdminAuthorized(req, url)) { fail(res, 403, 'sem_autorizacao'); return }
+    const data = await loadAnnouncements()
+    const now = Date.now()
+    const devices = Array.from(notifyDevices.values())
+    json(res, 200, {
+      ok: true,
+      latest: data.seq,
+      items: data.items.map((it) => ({
+        id: it.id,
+        title: it.title,
+        priority: it.priority,
+        createdAt: it.createdAt,
+        expiresAt: it.expiresAt || null,
+        active: !isAnnouncementExpired(it, now),
+        ackedBy: devices.filter((d) => (d.lastAckId || 0) >= it.id).length
+      })),
+      devices: {
+        total: devices.length,
+        active5m: devices.filter((d) => now - d.lastSeenAt < 5 * 60 * 1000).length,
+        active1h: devices.filter((d) => now - d.lastSeenAt < 60 * 60 * 1000).length
+      }
+    })
+    return
+  }
+
+  // POST /api/notify/send (admin) { title, body, priority?, ttlMinutes? } -> cria um aviso.
+  if (pathname === '/api/notify/send' && method === 'POST') {
+    if (!process.env.NOTIFY_ADMIN_TOKEN || String(process.env.NOTIFY_ADMIN_TOKEN).length < 8) {
+      fail(res, 403, 'admin_desativado', 'Defina NOTIFY_ADMIN_TOKEN (8+ caracteres) no ambiente para habilitar.')
+      return
+    }
+    if (!notifyAdminAuthorized(req, url)) { fail(res, 403, 'sem_autorizacao'); return }
+    let body
+    try { body = await readJson(req, 16 * 1024) } catch (err) { fail(res, 400, 'json_invalido', err.message); return }
+    const title = String(body.title ?? '').trim().slice(0, 160)
+    const text = String(body.body ?? '').trim().slice(0, 1200)
+    if (!title || !text) { fail(res, 400, 'parametros_invalidos', 'Informe title e body.'); return }
+    const priority = ['max', 'high', 'normal'].includes(body.priority) ? body.priority : 'max'
+    let ttlMinutes = Number(body.ttlMinutes)
+    if (!Number.isFinite(ttlMinutes) || ttlMinutes <= 0) ttlMinutes = 0
+    try {
+      const data = await loadAnnouncements()
+      const now = Date.now()
+      const id = data.seq + 1
+      const item = {
+        id,
+        title,
+        body: text,
+        priority,
+        createdAt: new Date(now).toISOString(),
+        expiresAt: ttlMinutes > 0 ? new Date(now + Math.min(ttlMinutes, 60 * 24 * 30) * 60000).toISOString() : null,
+        active: true
+      }
+      let items = data.items.concat([item])
+      if (items.length > 50) items = items.slice(-50)
+      await writeAnnouncements({ seq: id, items })
+      json(res, 200, { ok: true, item: publicAnnouncement(item) })
+    } catch (err) {
+      fail(res, 500, 'aviso_nao_salvo', err.message)
     }
     return
   }

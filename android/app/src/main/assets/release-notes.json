@@ -1,6 +1,17 @@
 {
   "versions": [
     {
+      "versionCode": 11,
+      "version": "1.5.2",
+      "title": "Novidades do EmmanFlix 1.5.2",
+      "intro": "O que chegou nesta atualização:",
+      "items": [
+        "Avisos de prioridade máxima no celular: o app agora fica conectado em segundo plano (com uma notificação silenciosa) e mostra os avisos enviados pelo servidor com som, vibração e destaque na tela.",
+        "Os avisos continuam chegando depois de reiniciar o celular e de atualizar o app.",
+        "Para receber os avisos na hora com a tela bloqueada, deixe o EmmanFlix sem restrição de bateria nas configurações do aparelho."
+      ]
+    },
+    {
       "versionCode": 10,
       "version": "1.5.1",
       "title": "Novidades do EmmanFlix 1.5.1",

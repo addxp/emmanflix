@@ -1,9 +1,9 @@
 {
-    "version":  "1.5.1",
-    "versionCode":  10,
+    "version":  "1.5.2",
+    "versionCode":  11,
     "path":  "/app/EmmanFlix.apk",
-    "sha256":  "1e5790d7a95bf7d7fc8c588d240da1958004d55c50f579905e8942857afab95e",
-    "size":  13896050,
-    "publishedAt":  "2027-01-01T05:42:00Z",
-    "notes":  "Novidades ao abrir após atualizar, player nativo (MKV/HEVC/legendas embutidas), downloads em segundo plano com notificação, PiP e áudio em segundo plano, fila \"Preparar viagem\" e atualização dentro do app."
+    "sha256":  "8a927f68dff55c59a53073f0af620ae04d28de59b69361598173cacc737b73a0",
+    "size":  13900143,
+    "publishedAt":  "2027-01-02T00:44:27Z",
+    "notes":  "Avisos de prioridade máxima no celular (serviço de avisos em segundo plano, com som/vibração/destaque na tela), novidades ao abrir após atualizar, player nativo (MKV/HEVC/legendas embutidas), downloads em segundo plano com notificação, PiP e áudio em segundo plano, fila \"Preparar viagem\" e atualização dentro do app."
 }

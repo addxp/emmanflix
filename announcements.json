@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "seq": 1,
+  "items": [
+    {
+      "id": 1,
+      "title": "EmmanFlix 1.5.2 — avisos de prioridade máxima no celular",
+      "body": "Agora o app avisa você na hora quando houver novidade ou recado importante. Na TV, os arquivos MKV voltaram a abrir e o fim de filmes e episódios não é mais marcado antes da hora. Atualize o app pelo próprio aparelho e bom filme!",
+      "priority": "max",
+      "createdAt": "2027-01-02T00:41:55.389Z",
+      "expiresAt": null,
+      "active": true
+    }
+  ]
+}

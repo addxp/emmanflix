@@ -60,6 +60,8 @@ public class MainActivity extends Activity {
     static final String EXTRA_OPEN_OFFLINE = "open_offline_id";
     static final String EXTRA_OPEN_DOWNLOADS = "open_downloads";
     static final String EXTRA_OPEN_NATIVE_STREAM = "open_native_stream";
+    static final String EXTRA_ANNOUNCE_TITLE = "announce_title";
+    static final String EXTRA_ANNOUNCE_BODY = "announce_body";
     private static final int REQ_NOTIFICATIONS = 91;
 
     private FrameLayout root;
@@ -106,6 +108,7 @@ public class MainActivity extends Activity {
         EngineHolder.setActivity(this);
         Notifications.ensureChannels(this);
         requestNotificationPermission();
+        NotifyService.ensureRunning(this);
         // Lê o marcador da execução anterior antes de marcar esta como em andamento.
         final boolean wasUnclean = Diag.wasUnclean();
         Diag.markRunning();
@@ -179,6 +182,19 @@ public class MainActivity extends Activity {
         } catch (Throwable ignore) { }
     }
 
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_NOTIFICATIONS) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                NotifyService.ensureRunning(this);
+                NotifyService.checkNow(this);
+            }
+        }
+    }
+
     private void maybeAutoCheckUpdate() {
         if (updateChecked) return;
         updateChecked = true;
@@ -196,6 +212,14 @@ public class MainActivity extends Activity {
     private void handleLaunchIntent(Intent intent) {
         if (intent == null) return;
         try {
+            String announceTitle = intent.getStringExtra(EXTRA_ANNOUNCE_TITLE);
+            if (announceTitle != null && !announceTitle.isEmpty()) {
+                String announceBody = intent.getStringExtra(EXTRA_ANNOUNCE_BODY);
+                intent.removeExtra(EXTRA_ANNOUNCE_TITLE);
+                intent.removeExtra(EXTRA_ANNOUNCE_BODY);
+                showAnnouncementDialog(announceTitle, announceBody);
+                return;
+            }
             String openId = intent.getStringExtra(EXTRA_OPEN_OFFLINE);
             if (openId != null && !openId.isEmpty()) {
                 intent.removeExtra(EXTRA_OPEN_OFFLINE);
@@ -223,6 +247,20 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable t) {
             Diag.log("app", "falha ao tratar o intent de abertura: " + t);
+        }
+    }
+
+    /** Mostra o aviso recebido do servidor quando o app é aberto pela notificação. */
+    private void showAnnouncementDialog(String title, String body) {
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle(title == null ? "EmmanFlix" : title)
+                    .setMessage(body == null ? "" : body)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+        } catch (Throwable t) {
+            Diag.log("app", "falha ao mostrar aviso: " + t);
         }
     }
 
@@ -1044,6 +1082,8 @@ public class MainActivity extends Activity {
         if (activeTab == 1 && offlinePanel != null) {
             try { offlinePanel.refresh(true); } catch (Throwable ignore) { }
         }
+        // Mantém o serviço de avisos ativo e consulta o servidor na hora.
+        NotifyService.ensureRunning(this);
     }
 
     @Override
