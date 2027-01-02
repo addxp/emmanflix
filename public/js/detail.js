@@ -2,9 +2,9 @@
 
 import {
   $, api, backdropUrl, certLabel, esc, fmtTime, icons, isNativeOffline, posterUrl, progressKey, store, toast, translateTexts, yearOf
-} from './api.js?v=134'
-import { openStreamPicker } from './picker.js?v=134'
-import { openTravelPlanner } from './travel.js?v=134'
+} from './api.js?v=140'
+import { openStreamPicker } from './picker.js?v=140'
+import { openTravelPlanner } from './travel.js?v=140'
 
 const STATUS_PT = {
   'returning series': 'Em andamento',

@@ -78,6 +78,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\status.ps1
 - **Lançamentos (`#/releases`):** página própria com abas de tipo (Todos, Filmes, Séries) e de ano (os 8 anos mais recentes do catálogo Cinemeta, começando pelo ano corrente), combinando os catálogos de filmes e séries. A lista é ordenada pela data de estreia (mais recente primeiro; itens sem data ficam no fim), descartando estreias futuras e itens de outro ano, e cada card mostra tipo e data (dd/mm/aaaa, ou só o ano quando não há data). Os filtros ficam no endereço (`#/releases?type=movie&year=2026`). A fileira “Lançamentos” da home usa a mesma ordenação por data e o “Ver tudo” leva para `#/releases`.
 - **Navegação:** o menu do desktop e a barra inferior do celular ganharam **Lançamentos** e **Coleções** (6 itens no celular: Início, Filmes, Séries, Lançamentos, Coleções e Minha Lista; a pesquisa continua no campo do topo).
 
+## Redesign visual Nocturne (site)
+
+- **Identidade “Nocturne”:** o site (`public/`) ganhou um visual premium em preto profundo (`#07060b`), branco, vermelho (`#ff2e4d`) e roxo (`#8b5cf6`), com auroras radiais animadas ao fundo, grão de filme sutil, vidro fosco nos painéis e gradiente assinatura vermelho→roxo em botões, selos e títulos em destaque. Títulos em Barlow Condensed e interface em Manrope (fontes locais).
+- **Hero em carrossel:** até 4 destaques em rotação automática a cada 9 s (pausa em hover, foco, player ou seletor), com setas, indicadores com preenchimento de progresso, contador `01/04` e botões “Assistir agora”, “Mais informações” e “Minha lista”.
+- **Novas fileiras e cartões:** “Em alta” com numeração editorial gigante estilo Top 10; “Continuar assistindo” em cartões widescreen 16:9 com backdrop, barra de progresso e selo `T## · E##`; fileiras com “Ver tudo”, paginação por dots e setas.
+- **Navegação e detalhes:** barra de progresso de rolagem no topo, cabeçalho de vidro que fica sólido ao rolar, busca em pílula com atalho `/` (e `Esc` para sair), ícone/favicon próprio em gradiente e menu em pílula com item ativo em gradiente.
+- **Mobile:** barra inferior flutuante com 6 itens, detalhe em “ficha compacta” (pôster ao lado do título/metadados, CTA principal e ações acima da dobra), coleções em uma coluna e placeholder de busca reduzido em telas muito estreitas (≤380 px).
+- **Detalhes de acabamento:** fundos que se dissolvem na aurora sem emendas, capas das coleções com altura mínima (não cortam textos longos), skeletons com shimmer, `prefers-reduced-motion` respeitado e assets versionados em `?v=140`.
+
 ## O que mudou na versão 1.2 (EmmanFlix)
 
 - **Nova identidade visual:** marca EmmanFlix em tipografia condensada (“Emman” branco + “Flix” vermelho), fundo `#0A0A0D`, superfícies grafite, acento vermelho, títulos em Barlow Condensed e textos em Manrope — ambas servidas localmente (`public/fonts/`), favicon próprio e visual minimalista inspirado em serviços de streaming premium.

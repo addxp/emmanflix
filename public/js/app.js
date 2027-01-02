@@ -2,16 +2,17 @@
 
 import {
   $, $$, api, backdropUrl, debounce, esc, fmtTime, icons, posterUrl, store, toast, translateTexts, yearOf
-} from './api.js?v=134'
-import { closePlayer, isPlayerOpen } from './player.js?v=134'
-import { closePicker, openStreamPicker, isPickerOpen } from './picker.js?v=134'
-import { renderDetail } from './detail.js?v=134'
+} from './api.js?v=140'
+import { closePlayer, isPlayerOpen } from './player.js?v=140'
+import { closePicker, openStreamPicker, isPickerOpen } from './picker.js?v=140'
+import { renderDetail } from './detail.js?v=140'
 
 const viewEl = document.getElementById('view')
 const headerEl = document.getElementById('header')
 const searchForm = document.getElementById('searchForm')
 const searchInput = document.getElementById('searchInput')
 const routeBar = document.getElementById('routeBar')
+const scrollProgress = document.getElementById('scrollProgress')
 
 let boot = null
 let metaAddons = []
@@ -19,6 +20,14 @@ let renderToken = 0
 let currentRoute = { name: 'home' }
 let rowObserver = null
 let rowMap = new Map()
+let heroState = null
+const HERO_MAX_SLIDES = 4
+const HERO_INTERVAL = 9000
+
+function stopHeroCarousel () {
+  if (heroState && heroState.timer) clearInterval(heroState.timer)
+  heroState = null
+}
 
 const GENRE_PT = {
   Action: 'Ação', Adventure: 'Aventura', Animation: 'Animação', Biography: 'Biografia', Comedy: 'Comédia',
@@ -102,6 +111,7 @@ function pulseRouteIn () {
 
 async function renderRoute ({ keepScroll = false } = {}) {
   const token = ++renderToken
+  stopHeroCarousel()
   stopRowObserver()
   routeRendering = true
   routeBar?.classList.add('active')
@@ -111,6 +121,10 @@ async function renderRoute ({ keepScroll = false } = {}) {
     const route = parseRoute()
     currentRoute = route
     setActiveNav(route)
+    // A busca do topo reflete apenas a rota de busca; ao navegar para outras telas
+    // o campo é limpo para não deixar o termo antigo visível no cabeçalho.
+    if (route.name === 'search') searchInput.value = route.q
+    else if (searchInput.value) searchInput.value = ''
     const scrollY = window.scrollY
     if (!keepScroll) window.scrollTo(0, 0)
     if (!keepScroll) pulseRouteIn()
@@ -119,10 +133,8 @@ async function renderRoute ({ keepScroll = false } = {}) {
     else if (route.name === 'releases') await renderReleases(token, route)
     else if (route.name === 'collections') await renderCollections(token)
     else if (route.name === 'collection') await renderCollection(token, route)
-    else if (route.name === 'search') {
-      searchInput.value = route.q
-      await renderSearch(token, route.q)
-    } else if (route.name === 'library') await renderLibrary(token)
+    else if (route.name === 'search') await renderSearch(token, route.q)
+    else if (route.name === 'library') await renderLibrary(token)
     else if (route.name === 'detail') {
       await renderDetail(viewEl, route, { isStale: () => token !== renderToken, refresh: () => renderRoute({ keepScroll: true }), genreLabel, catalogInfo: (type, id) => catalogFor(type, id) })
     } else renderNotFound()
@@ -150,10 +162,11 @@ function favButtonHtml (type, meta) {
     data-poster="${esc(meta.poster || '')}" data-background="${esc(meta.background || '')}">${on ? icons.check : icons.plus}</button>`
 }
 
-function cardHtml (meta, type, { fav = true, sub = '' } = {}) {
+function cardHtml (meta, type, { fav = true, sub = '', rank = 0 } = {}) {
   const name = meta.name || ''
   const poster = posterUrl(meta.poster, 'medium')
-  return `<div class="card" tabindex="0" role="link" aria-label="${esc(name)}" data-href="#/title/${type}/${encodeURIComponent(meta.id)}">
+  return `<div class="card${rank ? ' card-ranked' : ''}" tabindex="0" role="link" aria-label="${esc(name)}" data-href="#/title/${type}/${encodeURIComponent(meta.id)}">
+    ${rank ? `<span class="card-rank" aria-hidden="true">${rank}</span>` : ''}
     <div class="card-poster">
       <div class="card-fallback">${esc(name)}</div>
       ${poster ? `<img loading="lazy" decoding="async" src="${esc(poster)}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ''}
@@ -189,8 +202,9 @@ function skeletonCards (count = 8) {
 
 function continueCardHtml (entry) {
   const pct = Math.max(2, Math.min(98, Math.round((entry.currentTime / entry.duration) * 100)))
-  const poster = posterUrl(entry.poster, 'medium')
-  const sub = entry.type === 'series' && entry.season !== null && entry.season !== undefined
+  const still = backdropUrl(entry.background, 'large') || posterUrl(entry.poster, 'medium')
+  const hasEpisode = entry.type === 'series' && entry.season !== null && entry.season !== undefined
+  const sub = hasEpisode
     ? `T${pad2(entry.season)} E${pad2(entry.episode)} · ${fmtTime(entry.currentTime)}`
     : `${fmtTime(entry.currentTime)} assistidos`
   return `<div class="card card-continue" tabindex="0" role="button" aria-label="Continuar ${esc(entry.name)}"
@@ -200,8 +214,9 @@ function continueCardHtml (entry) {
       data-episode-title="${esc(entry.episodeTitle || '')}">
     <div class="card-poster">
       <div class="card-fallback">${esc(entry.name)}</div>
-      ${poster ? `<img loading="lazy" decoding="async" src="${esc(poster)}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ''}
+      ${still ? `<img loading="lazy" decoding="async" src="${esc(still)}" alt="" onload="this.classList.add('loaded')" onerror="this.remove()">` : ''}
       <span class="card-play-hint">${icons.play}</span>
+      ${hasEpisode ? `<span class="card-ep">T${pad2(entry.season)} · E${pad2(entry.episode)}</span>` : ''}
       <div class="card-progress"><span style="width:${pct}%"></span></div>
     </div>
     <div class="card-title">${esc(entry.name)}</div>
@@ -210,13 +225,13 @@ function continueCardHtml (entry) {
 }
 
 const SECTION_EYEBROWS = {
-  trending: 'Em alta',
-  new: 'Lançamentos',
-  'movies-popular': 'Filmes',
-  'series-popular': 'Séries',
+  trending: 'Destaques',
+  new: 'Recém-chegados',
+  'movies-popular': 'Cinema',
+  'series-popular': 'Maratonas',
   'top-rated': 'Aclamados',
-  recommended: 'Para você',
-  'continue-section': 'Continuar'
+  recommended: 'Escolhidos para você',
+  'continue-section': 'Retome de onde parou'
 }
 
 function bindRowPager (wrap) {
@@ -299,7 +314,7 @@ function continueSectionHtml (list) {
   return `<section class="section" id="continue-section">
     <div class="section-head">
       <div class="section-heading">
-        <span class="section-eyebrow">Continuar</span>
+        <span class="section-eyebrow">Retome de onde parou</span>
         <div class="section-title-row">
           <h2>Continuar assistindo</h2>
           <span class="hint">${list.length} ${list.length === 1 ? 'título' : 'títulos'}</span>
@@ -500,7 +515,7 @@ async function loadRowInto (section, row, token) {
       body.innerHTML = '<div class="row-msg">Nenhum título disponível nesta fileira agora.</div>'
       return
     }
-    body.innerHTML = metas.map((m) => cardHtml(m, m.type || 'movie')).join('')
+    body.innerHTML = metas.map((m, i) => cardHtml(m, m.type || 'movie', { rank: row.key === 'trending' ? i + 1 : 0 })).join('')
     body.classList.add('loaded')
     const wrap = body.closest('.row-wrap')
     if (wrap) bindRowPager(wrap)
@@ -558,7 +573,7 @@ function skeletonHeroHtml () {
   <p class="hero-loading-text">Carregando destaque…</p>`
 }
 
-function heroHtml (meta) {
+function heroSlideHtml (meta, index) {
   const name = meta.name || ''
   const bg = backdropUrl(meta.background, 'large')
   const year = yearOf(meta)
@@ -570,25 +585,143 @@ function heroHtml (meta) {
   if (genres.length) bits.push(`<span class="hero-genres">${esc(genres.join(' · '))}</span>`)
   const metaLine = bits.join('')
   const inList = store.isInList('movie', meta.id)
-  return `
+  const active = index === 0
+  const titleTag = active ? 'h1' : 'h2'
+  return `<div class="hero-slide${active ? ' active' : ''}" data-hero-slide="${index}" aria-hidden="${active ? 'false' : 'true'}">
     ${bg ? `<div class="hero-bg" style="background-image:url('${esc(bg)}')"></div>` : ''}
     <div class="hero-vignette" aria-hidden="true"></div>
     <div class="hero-content">
       <div class="hero-meta">${metaLine}</div>
-      <h1 class="hero-title">${esc(name)}</h1>
+      <${titleTag} class="hero-title">${esc(name)}</${titleTag}>
       ${meta.description ? `<p class="hero-desc">${esc(meta.description)}</p>` : ''}
       <div class="hero-actions">
-        <button class="btn btn-primary btn-lg" data-hero-play>${icons.play} Assistir agora</button>
+        <button type="button" class="btn btn-primary btn-lg" data-hero-play>${icons.play} Assistir agora</button>
         <a class="btn btn-glass btn-lg" href="#/title/movie/${encodeURIComponent(meta.id)}">${icons.info} Mais informações</a>
-        <button class="btn btn-glass btn-lg btn-icon btn-fav ${inList ? 'on' : ''}" data-fav="1" data-fav-icon="1" data-fav-label="Minha lista" data-fav-on="Na lista" aria-pressed="${inList}" aria-label="${inList ? 'Remover da Minha Lista' : 'Adicionar à Minha Lista'}" title="${inList ? 'Remover da Minha Lista' : 'Minha lista'}"
+        <button type="button" class="btn btn-glass btn-lg btn-icon btn-fav ${inList ? 'on' : ''}" data-fav="1" data-fav-icon="1" data-fav-label="Minha lista" data-fav-on="Na lista" aria-pressed="${inList}" aria-label="${inList ? 'Remover da Minha Lista' : 'Adicionar à Minha Lista'}" title="${inList ? 'Remover da Minha Lista' : 'Minha lista'}"
           data-type="movie" data-id="${esc(meta.id)}" data-name="${esc(name)}"
           data-poster="${esc(meta.poster || '')}" data-background="${esc(meta.background || '')}">${inList ? icons.check : icons.plus}</button>
       </div>
-    </div>`
+    </div>
+  </div>`
+}
+
+function heroHtml (metas) {
+  const rail = metas.length > 1
+    ? `<div class="hero-rail">
+        <div class="hero-rail-left">
+          <span class="hero-counter" aria-hidden="true"><b data-hero-current>01</b><span>/</span>${pad2(metas.length)}</span>
+          <div class="hero-dots" role="tablist" aria-label="Destaques">
+            ${metas.map((m, i) => `<button type="button" class="hero-dot${i === 0 ? ' active' : ''}" data-hero-go="${i}" role="tab" aria-selected="${i === 0}" aria-label="Destaque ${i + 1}: ${esc(m.name || '')}" title="${esc(m.name || '')}"><span class="hero-dot-fill"></span></button>`).join('')}
+          </div>
+        </div>
+        <div class="hero-arrows">
+          <button type="button" class="hero-arrow" data-hero-prev aria-label="Destaque anterior">${icons.left}</button>
+          <button type="button" class="hero-arrow" data-hero-next aria-label="Próximo destaque">${icons.right}</button>
+        </div>
+      </div>`
+    : ''
+  return `<div class="hero-slides">${metas.map(heroSlideHtml).join('')}</div>${rail}`
+}
+
+function initHeroCarousel (heroEl, metas, token) {
+  if (!metas.length) return
+  let current = 0
+  let elapsed = 0
+  let paused = false
+  const slides = $$('[data-hero-slide]', heroEl)
+  const dots = $$('[data-hero-go]', heroEl)
+  const counter = $('[data-hero-current]', heroEl)
+  const reduceMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+
+  const paintFill = () => {
+    const pct = reduceMotion ? 0 : Math.min(100, (elapsed / HERO_INTERVAL) * 100)
+    dots.forEach((dot, i) => {
+      const fill = dot.querySelector('.hero-dot-fill')
+      if (fill) fill.style.width = (i === current ? pct : 0) + '%'
+    })
+  }
+
+  const show = (index) => {
+    const next = ((index % metas.length) + metas.length) % metas.length
+    current = next
+    elapsed = 0
+    slides.forEach((slide, i) => {
+      const on = i === current
+      slide.classList.toggle('active', on)
+      slide.setAttribute('aria-hidden', String(!on))
+    })
+    dots.forEach((dot, i) => {
+      const on = i === current
+      dot.classList.toggle('active', on)
+      dot.setAttribute('aria-selected', String(on))
+    })
+    if (counter) counter.textContent = pad2(current + 1)
+    paintFill()
+  }
+
+  heroEl.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null
+    if (!target) return
+    const play = target.closest('[data-hero-play]')
+    if (play) {
+      const slide = play.closest('[data-hero-slide]')
+      const meta = metas[Number(slide?.dataset.heroSlide)] || metas[0]
+      if (!meta) return
+      openStreamPicker({
+        media: {
+          type: 'movie',
+          id: meta.id,
+          name: meta.name,
+          poster: meta.poster || '',
+          background: meta.background || '',
+          meta
+        }
+      })
+      return
+    }
+    const go = target.closest('[data-hero-go]')
+    if (go) { show(Number(go.dataset.heroGo)); return }
+    if (target.closest('[data-hero-prev]')) show(current - 1)
+    else if (target.closest('[data-hero-next]')) show(current + 1)
+  })
+
+  let timer = 0
+  if (metas.length > 1) {
+    if (!reduceMotion) {
+      timer = setInterval(() => {
+        if (paused || document.hidden || isPickerOpen() || isPlayerOpen()) return
+        elapsed += 100
+        if (elapsed >= HERO_INTERVAL) show(current + 1)
+        else paintFill()
+      }, 100)
+    }
+    heroEl.addEventListener('mouseenter', () => { paused = true })
+    heroEl.addEventListener('mouseleave', () => { paused = false })
+    heroEl.addEventListener('focusin', () => { paused = true })
+    heroEl.addEventListener('focusout', (event) => {
+      if (!(event.relatedTarget instanceof Node) || !heroEl.contains(event.relatedTarget)) paused = false
+    })
+  }
+  heroState = { timer }
+  paintFill()
+
+  // Tradução das sinopses em segundo plano, sem atrasar o destaque.
+  const descs = metas.map((m) => m.description || '')
+  if (descs.some((d) => d.trim())) {
+    translateTexts(descs).then((translated) => {
+      if (token !== renderToken) return
+      slides.forEach((slide, i) => {
+        const el = slide.querySelector('.hero-desc')
+        const val = translated[i]
+        if (el && val && val !== descs[i]) el.textContent = val
+      })
+    }).catch(() => { /* mantém o original */ })
+  }
 }
 
 function fallbackHeroHtml (message) {
-  return `<div class="hero-vignette" aria-hidden="true"></div>
+  return `<div class="hero-slides"><div class="hero-slide hero-slide-static active">
+    <div class="hero-vignette" aria-hidden="true"></div>
     <div class="hero-content">
       <div class="hero-meta"><span class="hero-chip">EmmanFlix</span></div>
       <h1 class="hero-title">Filmes e séries,<br>sem interrupções.</h1>
@@ -597,11 +730,13 @@ function fallbackHeroHtml (message) {
         <a class="btn btn-primary btn-lg" href="#/movies">${icons.film} Explorar filmes</a>
         <a class="btn btn-glass btn-lg" href="#/series">Explorar séries</a>
       </div>
-    </div>`
+    </div>
+  </div></div>`
 }
 
 async function renderHome (token) {
   document.title = 'EmmanFlix — filmes e séries em streaming'
+  stopHeroCarousel()
   viewEl.innerHTML = `
     <section class="hero hero-loading" id="hero">${skeletonHeroHtml()}</section>
     <div class="sections" id="sections"></div>`
@@ -610,6 +745,7 @@ async function renderHome (token) {
 
   const topInfo = catalogFor('movie', 'top')
   let heroMeta = null
+  let heroMetas = []
   if (topInfo) {
     try {
       const data = await withTimeout(api.getCatalog(topInfo.addon, 'movie', topInfo.catalog.id, { skip: 0 }), 9000, null)
@@ -620,6 +756,13 @@ async function renderHome (token) {
         const full = await withTimeout(api.getMeta('movie', candidate.id).catch(() => null), 4000, null)
         if (token !== renderToken) return
         heroMeta = { ...candidate, ...(full?.meta || {}), type: 'movie' }
+        // Destaques extras do carrossel: usa os metadados do catálogo (já ricos)
+        // para não atrasar a arte inicial com novas chamadas de meta.
+        const extras = metas
+          .filter((m) => m.id !== candidate.id && m.background && m.description)
+          .slice(0, HERO_MAX_SLIDES - 1)
+          .map((m) => ({ ...m, type: 'movie' }))
+        heroMetas = [heroMeta, ...extras]
       }
     } catch { /* hero cai no fallback abaixo */ }
   }
@@ -627,26 +770,8 @@ async function renderHome (token) {
   if (heroMeta) {
     heroEl.classList.remove('hero-loading')
     heroEl.classList.add('hero-ready')
-    heroEl.innerHTML = heroHtml(heroMeta)
-    const heroDesc = heroEl.querySelector('.hero-desc')
-    if (heroDesc && heroMeta.description) {
-      translateTexts([heroMeta.description]).then(([translated]) => {
-        if (token !== renderToken || !heroDesc.isConnected) return
-        if (translated && translated !== heroMeta.description) heroDesc.textContent = translated
-      }).catch(() => { /* mantém o original */ })
-    }
-    heroEl.querySelector('[data-hero-play]')?.addEventListener('click', () => {
-      openStreamPicker({
-        media: {
-          type: 'movie',
-          id: heroMeta.id,
-          name: heroMeta.name,
-          poster: heroMeta.poster || '',
-          background: heroMeta.background || '',
-          meta: heroMeta
-        }
-      })
-    })
+    heroEl.innerHTML = heroHtml(heroMetas)
+    initHeroCarousel(heroEl, heroMetas, token)
   } else {
     heroEl.classList.remove('hero-loading')
     heroEl.classList.add('hero-ready')
@@ -1501,9 +1626,39 @@ function onDocumentKeyDown (event) {
   }
 }
 
+function updateScrollUi () {
+  const y = window.scrollY || 0
+  headerEl.classList.toggle('scrolled', y > 24)
+  if (!scrollProgress) return
+  const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+  const ratio = max > 0 ? Math.min(1, Math.max(0, y / max)) : 0
+  scrollProgress.style.transform = `scaleX(${ratio.toFixed(4)})`
+}
+
+function syncSearchPlaceholder () {
+  // Em telas muito estreitas o texto completo não cabe na pílula de busca.
+  searchInput.placeholder = window.innerWidth <= 380 ? 'Buscar títulos…' : 'Buscar filmes e séries…'
+}
+
 function bindGlobalEvents () {
+  syncSearchPlaceholder()
   document.addEventListener('click', onDocumentClick)
   document.addEventListener('keydown', onDocumentKeyDown)
+
+  // Atalho de teclado: "/" foca a busca do topo; Esc devolve o foco à página.
+  document.addEventListener('keydown', (event) => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+    const active = document.activeElement
+    const typing = Boolean(active && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable))
+    if (event.key === '/' && !typing) {
+      if (isPickerOpen() || isPlayerOpen() || document.querySelector('.overlay')) return
+      event.preventDefault()
+      searchInput.focus()
+      searchInput.select()
+    } else if (event.key === 'Escape' && active === searchInput) {
+      searchInput.blur()
+    }
+  })
 
   searchForm.addEventListener('submit', (event) => {
     event.preventDefault()
@@ -1525,13 +1680,14 @@ function bindGlobalEvents () {
   searchInput.addEventListener('input', liveSearch)
 
   window.addEventListener('hashchange', () => renderRoute())
-  window.addEventListener('scroll', () => {
-    headerEl.classList.toggle('scrolled', window.scrollY > 24)
-  }, { passive: true })
+  window.addEventListener('scroll', updateScrollUi, { passive: true })
+  window.addEventListener('resize', updateScrollUi, { passive: true })
+  window.addEventListener('resize', syncSearchPlaceholder, { passive: true })
+  updateScrollUi()
 
   window.addEventListener('cl:player-closed', () => {
     if (!boot || routeRendering) return
-    headerEl.classList.toggle('scrolled', window.scrollY > 24)
+    updateScrollUi()
     if (currentRoute.name === 'home' || currentRoute.name === 'library' || currentRoute.name === 'detail') {
       renderRoute({ keepScroll: true })
     }

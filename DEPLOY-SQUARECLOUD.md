@@ -49,7 +49,7 @@ Se o deploy pelo GitHub não estiver disponível, compacte a raiz do projeto (co
 
 - Todo push em `main` dispara deploy automático.
 - `MEMORY`, `DISPLAY_NAME`, `DESCRIPTION`, `AUTORESTART` e `START` podem ser alterados no painel; `SUBDOMAIN` pode ser trocado no painel; `MAIN`/`VERSION` exigem novo envio.
-- **Cache da CDN (importante):** a Square Cloud serve os arquivos estáticos com `Cache-Control: max-age=2678400` (31 dias). Para uma atualização de JavaScript valer na hora sem esperar o cache expirar, o `index.html` carrega `/js/app.js?v=130` e todos os imports relativos em `public/js/` usam `?v=130`. **Ao alterar qualquer arquivo de `public/js/`, suba o número (`v=130` → `v=131`) no `index.html` e nos imports** (ou limpe o cache em **Configurações → Rede → Purgar cache** / `squarecloud app network purge-cache`). O `index.html` é servido com `no-cache`, então a troca de versão chega na próxima abertura da página.
+- **Cache da CDN (importante):** a Square Cloud serve os arquivos estáticos com `Cache-Control: max-age=2678400` (31 dias). Para uma atualização de JavaScript valer na hora sem esperar o cache expirar, o `index.html` carrega `/js/app.js?v=140` e todos os imports relativos em `public/js/` usam `?v=140`. **Ao alterar qualquer arquivo de `public/js/` ou `public/styles.css`, suba o número (`v=140` → `v=141`) no `index.html` e nos imports** (ou limpe o cache em **Configurações → Rede → Purgar cache** / `squarecloud app network purge-cache`). O `index.html` é servido com `no-cache`, então a troca de versão chega na próxima abertura da página.
 - Depois de mudar o servidor, recompile o APK com `powershell -NoProfile -ExecutionPolicy Bypass -File android\build-apk.ps1 -ServerUrl "https://emmanflix.squareweb.app"` se precisar.
 
 ## PIX e renovação

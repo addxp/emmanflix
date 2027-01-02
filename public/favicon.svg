@@ -1,13 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FF8A6B"/>
-      <stop offset=".5" stop-color="#FF5449"/>
-      <stop offset="1" stop-color="#D92B3A"/>
+      <stop offset="0" stop-color="#FF3B5C"/>
+      <stop offset=".52" stop-color="#E11D48"/>
+      <stop offset="1" stop-color="#8B5CF6"/>
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="#0A0B10"/>
-  <rect x="5" y="5" width="54" height="54" rx="14" fill="url(#g)"/>
-  <path d="M26.5 20.4v23.2a2 2 0 0 0 3.08 1.69l18.2-11.6a2 2 0 0 0 0-3.38l-18.2-11.6a2 2 0 0 0-3.08 1.69Z" fill="#fff"/>
-  <path d="M14 22.5c0-.83.67-1.5 1.5-1.5H19v4h-5v-2.5Zm0 7.5h5v4h-3.5a1.5 1.5 0 0 1-1.5-1.5V30Zm14-9.5h-4v4h4v-4Zm-4 7.5h4v8h-4v-8Z" fill="#fff" opacity=".0"/>
+  <rect width="64" height="64" rx="18" fill="#07060B"/>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#g)"/>
+  <path d="M25 19.2v25.6a2.2 2.2 0 0 0 3.37 1.87l20.1-12.8a2.2 2.2 0 0 0 0-3.74l-20.1-12.8A2.2 2.2 0 0 0 25 19.2Z" fill="#fff"/>
 </svg>

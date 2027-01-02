@@ -3,8 +3,8 @@
 // ao armazenamento livre, deixa ajustar a fila (downloads simultâneos, só Wi-Fi,
 // só carregando) e adiciona tudo de uma vez à fila do app Android.
 
-import { api, esc, fmtBytes, icons, isNativeOffline, offlineKey, posterUrl, toast } from './api.js?v=134'
-import { bestOfflineStream, buildOfflineBody } from './picker.js?v=134'
+import { api, esc, fmtBytes, icons, isNativeOffline, offlineKey, posterUrl, toast } from './api.js?v=140'
+import { bestOfflineStream, buildOfflineBody } from './picker.js?v=140'
 
 const RUNNING_STATUSES = new Set(['downloading', 'queued', 'finishing', 'waiting', 'waiting_wifi', 'waiting_charging'])
 
