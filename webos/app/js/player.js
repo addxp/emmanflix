@@ -538,6 +538,16 @@
     prepareAndPlay(s, (s.files && s.files[s.fileIdx]) || {})
   }
 
+  // Avisa o servidor sobre pausa/retomada no HLS: com a reprodução pausada o
+  // timeout de sessão ociosa passa a ser longo (20 min) em vez de 2 min.
+  function hlsControl (s, action) {
+    if (!s || !s.infoHash || !s.hlsToken || !isHlsMode(s)) return
+    var path = '/api/torrent/' + encodeURIComponent(s.infoHash) + '/hls/' + s.fileIdx +
+      '/control?mode=' + encodeURIComponent(s.mode === 'transcode' ? 'transcode' : 'remux') +
+      '&t=' + encodeURIComponent(s.hlsToken)
+    try { Api.request('POST', path, { action: action }, function () {}) } catch (e) {}
+  }
+
   // Fallback automático: arquivo direto (MP4/MKV etc.) falhou no pipeline
   // nativo; tenta uma única vez via HLS (remux) no mesmo torrent.
   function fallbackToHls (s) {
@@ -1133,6 +1143,7 @@
     })
     video.addEventListener('play', function () {
       if (state !== s) return
+      if (isHlsMode(s)) hlsControl(s, 'resume')
       updatePlayUi(s)
       wake(s)
     })
@@ -1175,6 +1186,7 @@
     video.addEventListener('pause', function () {
       if (state !== s) return
       saveProgress(s, false)
+      if (isHlsMode(s) && !s.finished && !s.failed) hlsControl(s, 'pause')
       updatePlayUi(s)
       util.removeClass(overlay, 'hide-ui')
       wake(s)

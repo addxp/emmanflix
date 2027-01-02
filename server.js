@@ -25,7 +25,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PUBLIC_DIR = path.join(__dirname, 'public')
 const DATA_DIR = path.join(__dirname, 'data')
 const CONFIG_FILE = path.join(__dirname, 'config.json')
-const VERSION = '1.2.1'
+const VERSION = '1.2.2'
 
 const DEFAULT_CONFIG = {
   port: 3000,
@@ -328,8 +328,11 @@ const SUB_EXTS = new Set(['srt', 'vtt'])
 // backpressure na entrada (só produz alguns segmentos além do segmento que o
 // player pediu), então o disco fica limitado e pausar o vídeo não perde o ponto.
 const HLS_TIME = 2
-const HLS_LIST_SIZE = 8
-const HLS_AHEAD_SEGMENTS = 3
+// Janela pequena: em remux com GOP longo cada segmento pode ser grande (vídeo
+// de alto bitrate); 6 segmentos de playlist + no máximo 2 à frente limitam o
+// uso de disco temporário sem tirar a folga que players HLS nativos precisam.
+const HLS_LIST_SIZE = 6
+const HLS_AHEAD_SEGMENTS = 2
 const HLS_START_TIMEOUT_MS = 45000
 const HLS_IDLE_MS = 120 * 1000
 const HLS_PAUSED_IDLE_MS = 20 * 60 * 1000
